@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""db_schema_hint.py - Claude Code PostToolUse / PostToolUseFailure(Bash) hook for psql name guesses.
+
+Failure it prevents: agents guess column and table names (`id`, `created`, a table in another schema),
+get `column "x" does not exist`, then spend a round opening the schema - and sometimes guess wrong
+again. A blanket "describe before every query" rule would slow down the many queries that are fine.
+This hook only acts on the error, and attaches the real names right away:
+
+  * `column "x" does not exist`   -> real columns of the tables named in FROM / JOIN / UPDATE / INTO
+  * `relation "x" does not exist` -> close table-name matches in the same database (difflib + stem)
+
+It reconnects with the same target as the failed command: `-h/--host`, `-p/--port`, `-U/--username`,
+`-d/--dbname`, plus an optional `docker exec [opts] <container>` prefix. Values it cannot read (shell
+variables) are left out so psql falls back to its own defaults (PGHOST, PGUSER ...).
+
+Safety: catalogue queries are constant SQL read from stdin; the table name travels as a psql variable
+(`-v v=<name>` and `:'v'` in the SQL) after it passed a strict identifier check. Nothing from the
+command is ever pasted into SQL text, and no shell is involved.
+
+Environment:
+  DB_SCHEMA_HINT_TIMEOUT   seconds per psql call (default 6)
+  DB_SCHEMA_HINT_LOG       optional log file path
+
+Fails open: any internal error means exit 0 with no output.
+"""
+from __future__ import annotations
+
+import datetime
+import difflib
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+from typing import Callable
+
+NAME = re.compile(r"^[A-Za-z_][\w$]{0,62}$")
+COL_ERR = re.compile(r'column "?([\w$]+(?:\.[\w$]+)?)"?(?: of relation "([\w$]+)")? does not exist')
+REL_ERR = re.compile(r'relation "([\w$.]+)" does not exist')
+TABLES_IN_SQL = re.compile(r'\b(?:FROM|JOIN|UPDATE|INTO)\s+(?:ONLY\s+)?("?[\w$]+"?(?:\."?[\w$]+"?)?)', re.I)
+NOT_TABLES = {"select", "lateral", "unnest", "generate_series", "json_each", "jsonb_each", "jsonb_array_elements",
+              "json_array_elements", "jsonb_to_recordset", "values", "information_schema", "pg_catalog"}
+MAX_COLS = 80
+MAX_TABLES = 3
+
+COLUMNS_SQL = ("SELECT table_schema || '.' || table_name || '|' || "
+               "string_agg(column_name || ' ' || data_type, ', ' ORDER BY ordinal_position) "
+               "FROM information_schema.columns WHERE table_name = :'v' "
+               "AND table_schema NOT IN ('pg_catalog','information_schema') "
+               "GROUP BY table_schema, table_name;\n")
+TABLES_SQL = ("SELECT table_schema || '|' || table_name FROM information_schema.tables "
+              "WHERE table_schema NOT IN ('pg_catalog','information_schema');\n")
+
+# flag -> key ; long forms accept "--flag=value" or "--flag value"
+_FLAGS = {"-h": "host", "--host": "host", "-p": "port", "--port": "port",
+          "-U": "user", "--username": "user", "-d": "dbname", "--dbname": "dbname"}
+_SAFE_VALUE = re.compile(r"^[\w.:/@+-]{1,255}$")
+_DOCKER_OPTS_WITH_VALUE = {"-e", "--env", "-u", "--user", "-w", "--workdir", "--env-file"}
+
+Runner = Callable[[list, str], list]
+
+
+def _log(msg: str) -> None:
+    path = os.environ.get("DB_SCHEMA_HINT_LOG")
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            ts = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+            fh.write("%s %s\n" % (ts, msg))
+    except OSError:
+        sys.stderr.write("db_schema_hint: log write failed\n")
+
+
+def _tokens(cmd: str) -> list:
+    try:
+        return shlex.split(cmd, comments=False, posix=True)
+    except ValueError:
+        return cmd.split()
+
+
+def parse_target(cmd: str) -> dict:
+    """Pure: {"container": str|None, "host", "port", "user", "dbname"} read from the first psql call."""
+    toks = _tokens(cmd)
+    out = {"container": None, "host": None, "port": None, "user": None, "dbname": None}
+    try:
+        i = toks.index("psql") if "psql" in toks else next(k for k, t in enumerate(toks) if t.endswith("/psql"))
+    except StopIteration:
+        return out
+    # docker exec [opts] <container> ... psql
+    for k in range(i):
+        if toks[k] == "docker" and k + 1 < i and toks[k + 1] == "exec":
+            j = k + 2
+            while j < i and toks[j].startswith("-"):
+                opt = toks[j]
+                j += 2 if (opt in _DOCKER_OPTS_WITH_VALUE and "=" not in opt) else 1
+            if j < i and toks[j] not in ("sh", "bash") and re.match(r"^[A-Za-z0-9][\w.-]*$", toks[j]):
+                out["container"] = toks[j]
+            break
+    j = i + 1
+    while j < len(toks):
+        t = toks[j]
+        if t in (";", "&&", "||", "|") or t.endswith(";"):
+            break
+        key, val = None, None
+        if "=" in t and t.split("=", 1)[0] in _FLAGS and t.startswith("--"):
+            key, val = _FLAGS[t.split("=", 1)[0]], t.split("=", 1)[1]
+        elif t in _FLAGS:
+            key = _FLAGS[t]
+            val = toks[j + 1] if j + 1 < len(toks) else None
+            j += 1
+        elif len(t) > 2 and t[:2] in _FLAGS and not t.startswith("--"):
+            key, val = _FLAGS[t[:2]], t[2:]
+        if key and val and "$" not in val and _SAFE_VALUE.match(val) and out[key] is None:
+            out[key] = val
+        j += 1
+    return out
+
+
+def psql_argv(target: dict) -> list:
+    """Pure: argv that reaches the same database, reading SQL from stdin."""
+    argv = ["docker", "exec", "-i", target["container"]] if target.get("container") else []
+    argv.append("psql")
+    for flag, key in (("-h", "host"), ("-p", "port"), ("-U", "user"), ("-d", "dbname")):
+        if target.get(key):
+            argv += [flag, target[key]]
+    return argv + ["-AtqX", "-v", "ON_ERROR_STOP=1"]
+
+
+def run_psql(argv: list, sql: str) -> list:
+    timeout = float(os.environ.get("DB_SCHEMA_HINT_TIMEOUT") or 6)
+    r = subprocess.run(argv, input=sql, capture_output=True, text=True, timeout=timeout, check=False)
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr.strip()[:200])
+    return [ln for ln in r.stdout.splitlines() if ln.strip()]
+
+
+def tables_in_sql(cmd: str) -> list:
+    """Pure: bare table names referenced after FROM / JOIN / UPDATE / INTO, in order, without duplicates."""
+    names: list = []
+    for raw in TABLES_IN_SQL.findall(cmd):
+        t = raw.replace('"', "").split(".")[-1]
+        if t.lower() not in NOT_TABLES and t not in names and NAME.match(t):
+            names.append(t)
+    return names
+
+
+def close_tables(name: str, rows: list) -> list:
+    """Pure: rows of (schema, table) -> display names that look like `name` (exact, shared stem, close spelling)."""
+    low = name.lower()
+    by_name: dict = {}
+    for schema, table in rows:
+        by_name.setdefault(table.lower(), []).append((schema, table))
+    picked = [k for k in by_name if k == low]
+    stem = max(re.split(r"[_$]", low), key=len)
+    if len(stem) >= 4:
+        picked += sorted(k for k in by_name if stem in k and k not in picked)[:8]
+    picked += [k for k in difflib.get_close_matches(low, list(by_name), n=5, cutoff=0.75) if k not in picked]
+    out = []
+    for k in picked[:12]:
+        for schema, table in by_name[k]:
+            q = '"%s"' % table if table != table.lower() else table
+            out.append(q if schema == "public" else "%s.%s" % (schema, q))
+    return out
+
+
+def _with_var(argv: list, value: str) -> list:
+    return argv + ["-v", "v=%s" % value]
+
+
+def build_hint(cmd: str, text: str, run: Runner = run_psql) -> str | None:
+    """The hint for a failed psql command, or None. `run(argv, sql)` returns output lines (injectable)."""
+    if not re.search(r"\bpsql\b", cmd or "") or "does not exist" not in (text or ""):
+        return None
+    base = psql_argv(parse_target(cmd))
+    lines: list = []
+    m = REL_ERR.search(text)
+    if m:
+        t = m.group(1).replace('"', "").split(".")[-1]
+        if not NAME.match(t):
+            return None
+        rows = [ln.split("|", 1) for ln in run(base, TABLES_SQL) if ln.count("|") == 1]
+        near = close_tables(t, [(s, n) for s, n in rows])
+        if near:
+            lines.append('no table "%s" visible here - close matches: %s' % (m.group(1), ", ".join(near)))
+        else:
+            lines.append('no table "%s" and nothing close in this database - check that you are connected to the '
+                         "right database, and that this role can see the schema" % m.group(1))
+    else:
+        m = COL_ERR.search(text)
+        if not m:
+            return None
+        names = ([m.group(2)] if m.group(2) else []) + tables_in_sql(cmd)
+        seen: list = []
+        for t in names:
+            if t not in seen and NAME.match(t):
+                seen.append(t)
+        found = []
+        for t in seen[:MAX_TABLES]:
+            for row in run(_with_var(base, t), COLUMNS_SQL):
+                qual, _, cols = row.partition("|")
+                parts = [c for c in cols.split(", ") if c]
+                more = " ... (+%d)" % (len(parts) - MAX_COLS) if len(parts) > MAX_COLS else ""
+                found.append("  %s: %s%s" % (qual, ", ".join(parts[:MAX_COLS]), more))
+        if not found:
+            return None
+        lines.append('no column "%s" - real columns:' % m.group(1))
+        lines += found
+    lines.append("Fix the name from this list and rerun once; do not guess other names.")
+    return "\n".join(lines)
+
+
+def _output_text(data: dict) -> str:
+    if data.get("hook_event_name") == "PostToolUseFailure":
+        return str(data.get("error") or "")
+    resp = data.get("tool_response") or {}
+    if isinstance(resp, dict):
+        return "%s\n%s" % (resp.get("stdout") or "", resp.get("stderr") or "")
+    return str(resp)
+
+
+def main() -> int:
+    try:
+        data = json.load(sys.stdin)
+        cmd = str((data.get("tool_input") or {}).get("command") or "")
+        if "psql" not in cmd:
+            return 0
+        hint = build_hint(cmd, _output_text(data))
+        if not hint:
+            return 0
+        event = data.get("hook_event_name") or "PostToolUse"
+        _log("hint %s" % hint.splitlines()[0][:200])
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": hint}}))
+    except Exception as e:  # noqa: BLE001 - a broken helper must never block work
+        _log("error %s" % type(e).__name__)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
