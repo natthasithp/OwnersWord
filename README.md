@@ -13,6 +13,10 @@ standard library only (pytest for the tests). MIT licensed.
 | `ownersword.hooks.db_schema_hint` | PostToolUse(Bash): after a psql "column / relation does not exist" error, attaches the real column names or close table names | rounds of guessing column names, sometimes wrong again |
 | `ownersword.hooks.memory_index_guard` | PreToolUse(Write/Edit): keeps the auto-memory index (`MEMORY.md`) short enough to load, optionally requires frontmatter in new notes | the newest memory lines silently falling past the load limit |
 | `ownersword.hooks.owner_typed_confirm` | PreToolUse(MCP): a confirming call's `owner_confirm` must be text the human typed, after the draft was shown | the model, or an injected email, writing its own "yes, send it" |
+| `ownersword.hooks.context_handoff` | UserPromptSubmit: reads the context size from the transcript; past a threshold it tells the agent to write a hand-off note and suggest a fresh session (optionally writes the note skeleton) | a long session silently degrading, or being compacted mid-task with nothing written down for the next one |
+| `ownersword.hooks.tool_first` | PreToolUse(Bash/Write): your own route file maps a job (regex) to the installed tool that already does it; an ad-hoc script for that job is denied unless it states why the tool fails | an agent rewriting in fifty lines of code what an installed tool does properly, and getting it subtly wrong |
+| `ownersword.hooks.done_needs_proof` | Stop: blocks the stop once when the final message claims "done / fixed / tests pass" after code changed in that turn but nothing was run to check it | "it should work now" reported as done, with no test, build or request ever run |
+| `ownersword.hooks.dead_dependency_guard` | PreToolUse(Bash/Write/Edit): a list of retired hosts, imports and commands; new code or commands that bring one back are denied with what to use instead | a retired service, library or CLI quietly coming back because an old example or memory still mentions it |
 | `ownersword.send_gate` | two-call draft / confirm gate with an atomic claim and an audit table (SQLite) | a send / pay / delete tool acting on the first call, or twice |
 | `ownersword.bridge` | an event-driven agent's reads run live, writes are recorded as `PENDING-n`, the whole job is approved once and replayed through the send gate | an unattended agent acting on a misread message, or the human drowning in one prompt per call |
 
@@ -31,7 +35,8 @@ package (`python3 -c "import ownersword.hooks, os; print(os.path.dirname(ownersw
 Every hook reads the hook JSON on stdin and prints either nothing or one JSON object:
 
 - PreToolUse deny: `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "..."}}`
-- PostToolUse / PostToolUseFailure / SessionStart context: `{"hookSpecificOutput": {"hookEventName": "<event>", "additionalContext": "..."}}`
+- Stop block (done_needs_proof): `{"decision": "block", "reason": "..."}`
+- PostToolUse / PostToolUseFailure / SessionStart / UserPromptSubmit context: `{"hookSpecificOutput": {"hookEventName": "<event>", "additionalContext": "..."}}`
 
 They fail open: any internal error exits 0 with no output, so a broken hook never blocks work. Nothing is
 logged unless you set the hook's `*_LOG` variable to a file path. The decision logic of each hook is a
@@ -45,7 +50,9 @@ pure function (`check`, `decide`, `build_hint`, `facts`) so it can be tested wit
     "PreToolUse": [
       {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 -m ownersword.hooks.wait_guard"}]},
       {"matcher": "Write|Edit|MultiEdit", "hooks": [{"type": "command", "command": "python3 -m ownersword.hooks.memory_index_guard"}]},
-      {"matcher": "mcp__.*", "hooks": [{"type": "command", "command": "python3 -m ownersword.hooks.owner_typed_confirm"}]}
+      {"matcher": "mcp__.*", "hooks": [{"type": "command", "command": "python3 -m ownersword.hooks.owner_typed_confirm"}]},
+      {"matcher": "Bash|Write", "hooks": [{"type": "command", "command": "python3 -m ownersword.hooks.tool_first"}]},
+      {"matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit", "hooks": [{"type": "command", "command": "python3 -m ownersword.hooks.dead_dependency_guard"}]}
     ],
     "PostToolUse": [
       {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 -m ownersword.hooks.db_schema_hint"}]}
@@ -58,6 +65,12 @@ pure function (`check`, `decide`, `build_hint`, `facts`) so it can be tested wit
     ],
     "SessionStart": [
       {"matcher": "compact", "hooks": [{"type": "command", "command": "python3 -m ownersword.hooks.compact_carry --inject"}]}
+    ],
+    "UserPromptSubmit": [
+      {"hooks": [{"type": "command", "command": "python3 -m ownersword.hooks.context_handoff"}]}
+    ],
+    "Stop": [
+      {"hooks": [{"type": "command", "command": "python3 -m ownersword.hooks.done_needs_proof"}]}
     ]
   }
 }
@@ -72,6 +85,10 @@ pure function (`check`, `decide`, `build_hint`, `facts`) so it can be tested wit
 | db_schema_hint | `DB_SCHEMA_HINT_TIMEOUT` (6 s) · `DB_SCHEMA_HINT_LOG` |
 | memory_index_guard | `MEMIDX_INDEX_NAME` (`MEMORY.md`) · `MEMIDX_PARENT_DIR` (`memory`) · `MEMIDX_LINE_MAX` (180) · `MEMIDX_BYTES_MAX` (23000) · `MEMIDX_LINES_MAX` (190) · `MEMIDX_NOTES_DIR` + `MEMIDX_REQUIRE_KEY` + `MEMIDX_REQUIRE_VALUES` (off) · `MEMIDX_LOG` |
 | owner_typed_confirm | `OWNER_CONFIRM_TOOL_RE` (`^mcp__.+__.+$`) · `OWNER_CONFIRM_RECENT` (3) · `OWNER_CONFIRM_WRAPPER` (off) · `OWNER_CONFIRM_MIN_CHARS` (2) · `OWNER_CONFIRM_LOG` |
+| context_handoff | `CONTEXT_HANDOFF_AT` (150000 tokens) · `CONTEXT_HANDOFF_NOTE_DIR` (off: no note file) · `CONTEXT_HANDOFF_ADVICE` (built-in text; `{tokens}` and `{note}` are filled in) · `CONTEXT_HANDOFF_LOG` |
+| tool_first | `TOOL_FIRST_RULES` (off: nothing is denied) path to the route file · `TOOL_FIRST_MARKER` (`tool-first:`) · `TOOL_FIRST_WRITE_EXT` (`.py,.sh,.js,.ts,.rb,.pl`) · `TOOL_FIRST_LOG` |
+| done_needs_proof | `DONE_PROOF_CLAIM_RE` · `DONE_PROOF_CHECK_RE` (built-in regexes; an invalid one falls back to the default) · `DONE_PROOF_CHECK_TOOLS` (off) comma list of tool names that count as a check · `DONE_PROOF_REQUIRE_CHANGE` (`1`: only judge turns that edited files) · `DONE_PROOF_LOG` |
+| dead_dependency_guard | `DEAD_DEP_CONFIG` (off: nothing is denied) path to the retired list · `DEAD_DEP_SKIP_PATHS` (`\.(md\|rst\|txt)$`) files never judged · `DEAD_DEP_LOG` |
 
 Notes:
 
@@ -85,6 +102,39 @@ Notes:
   after a strict identifier check; nothing from the command is pasted into SQL.
 - **memory_index_guard** judges only lines an edit adds; existing lines are never re-judged, and an edit
   that shrinks the file always passes.
+- **context_handoff** never blocks a prompt. It counts the newest main-thread assistant turn's input, cache-read
+  and cache-creation tokens, so the number is what the model actually saw. The note skeleton is written once per
+  session and never overwritten; the agent fills in what is done, what is left and what is waiting.
+- **tool_first** reads routes like this (`why` names the job in the deny message, `unless` lets a call through when it already
+  uses the tool, `tools` limits a route to `Bash` or `Write`):
+
+  ```json
+  [
+    {"pattern": "from PIL import ImageDraw", "use": "your-image-cli", "why": "drawing text on images", "unless": "your-image-cli"},
+    {"pattern": "\\bpypdf\\b.*(merge|split)|PdfWriter", "use": "qpdf", "why": "merging or splitting PDFs", "tools": ["Bash", "Write"]}
+  ]
+  ```
+
+  A script can still pass by carrying the marker with a reason, e.g. `# tool-first: qpdf cannot rotate single
+  annotations`. Only script files (`TOOL_FIRST_WRITE_EXT`) are judged on Write.
+- **done_needs_proof** looks only at the current turn (entries after the last human prompt). It blocks at most once
+  per stop (`stop_hook_active` lets the second stop through), so it asks for proof and cannot trap the agent. A
+  negated claim ("not done yet") or an honest note ("untested", "didn't run the tests") is not a done claim.
+- **dead_dependency_guard** reads a retired list like this:
+
+  ```json
+  {"retired": [
+    {"host": "old-push.example.com", "instead": "the new notifier", "note": "retired in March"},
+    {"import": "oldsdk", "instead": "newsdk"},
+    {"command": "oldctl", "instead": "newctl"},
+    {"pattern": "OLD_SERVICE_TOKEN", "instead": "the vault entry"}
+  ]}
+  ```
+
+  A `host` matches that exact name only, not its subdomains (`api.old-push.example.com` needs its own entry,
+  or a `pattern`), so a longer, unrelated domain is never caught by mistake.
+  Comment lines are ignored, docs (`DEAD_DEP_SKIP_PATHS`) and the config file itself are never judged, and an Edit
+  whose old text already held the match passes, so existing code can still be cleaned up.
 - **owner_typed_confirm** is a second lock behind a send gate, not a replacement: a missing transcript
   fails open. Tool results never count as human text, even when they contain the confirm word.
 
@@ -145,8 +195,10 @@ OwnersWord takes a different route and covers more ground:
   be confirmed faster than a minimum gap after it was shown.
 - **Whole jobs, approved once**: record-and-replay lets an unattended agent read live, record its writes, and
   put one package in front of the owner instead of one prompt per call.
-- **Four more guard hooks** for everyday agent work: waiting on long jobs correctly, carrying the human's words
-  across context compaction, fixing database column guesses, and keeping the memory index loadable.
+- **Eight more guard hooks** for everyday agent work: waiting on long jobs correctly, carrying the human's words
+  across context compaction, fixing database column guesses, keeping the memory index loadable, handing off before
+  the context runs out, using the installed tool before writing code, asking for proof before "done", and keeping
+  retired dependencies retired.
 
 ## Tests
 
