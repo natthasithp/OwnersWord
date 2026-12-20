@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ownersword"
+version = "0.1.0"
+description = "Guardrails that keep AI agents from acting without the owner's own word."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Natthasith Pongpetch", email = "natthasithp@users.noreply.github.com" }]
+keywords = ["ai-agents", "human-in-the-loop", "approval", "guardrails", "claude-code", "hooks"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Security",
+    "Topic :: Software Development :: Libraries",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/natthasithp/OwnersWord"
+Source = "https://github.com/natthasithp/OwnersWord"
+Issues = "https://github.com/natthasithp/OwnersWord/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+ownersword = ["schema.sql"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

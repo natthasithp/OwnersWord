@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-import owner_typed_confirm as otc
+from ownersword.hooks import owner_typed_confirm as otc
 
 HOOK = os.path.join(os.path.dirname(otc.__file__), "owner_typed_confirm.py")
 TOOL = "mcp__shop__send_email"

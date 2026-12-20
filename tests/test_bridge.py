@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 import pytest
 
-from bridge import Bridge, approve, fingerprint, render_preview, submit, substitute
-from send_gate import SendGate
+from ownersword.bridge import Bridge, approve, fingerprint, render_preview, submit, substitute
+from ownersword.send_gate import SendGate
 
 
 def make_bridge():

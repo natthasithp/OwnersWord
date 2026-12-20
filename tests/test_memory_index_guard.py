@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-import memory_index_guard as g
+from ownersword.hooks import memory_index_guard as g
 
 HOOK = os.path.join(os.path.dirname(g.__file__), "memory_index_guard.py")
 

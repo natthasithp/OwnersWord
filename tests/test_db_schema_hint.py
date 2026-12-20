@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-import db_schema_hint as h
+from ownersword.hooks import db_schema_hint as h
 
 
 def test_parse_target_docker_and_flags():

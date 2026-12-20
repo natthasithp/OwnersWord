@@ -8,13 +8,23 @@ standard library only (pytest for the tests). MIT licensed.
 
 | Piece | What it does | Failure it prevents |
 |---|---|---|
-| `hooks/wait_guard.py` | PreToolUse(Bash): denies polling loops that can never end and long jobs wrapped in `timeout` or run in the foreground | an agent spinning for an hour on `pgrep -f X` that matches its own command line, or killing a deploy halfway with `timeout` |
-| `hooks/compact_carry.py` | PreCompact saves the human's messages, edited files and commits straight from the transcript; SessionStart(compact) injects them back | context compaction losing the human's exact words and what was already done |
-| `hooks/db_schema_hint.py` | PostToolUse(Bash): after a psql "column / relation does not exist" error, attaches the real column names or close table names | rounds of guessing column names, sometimes wrong again |
-| `hooks/memory_index_guard.py` | PreToolUse(Write/Edit): keeps the auto-memory index (`MEMORY.md`) short enough to load, optionally requires frontmatter in new notes | the newest memory lines silently falling past the load limit |
-| `hooks/owner_typed_confirm.py` | PreToolUse(MCP): a confirming call's `owner_confirm` must be text the human typed, after the draft was shown | the model, or an injected email, writing its own "yes, send it" |
-| `send_gate/send_gate.py` | two-call draft / confirm gate with an atomic claim and an audit table (SQLite) | a send / pay / delete tool acting on the first call, or twice |
-| `record_replay/bridge.py` | an event-driven agent's reads run live, writes are recorded as `PENDING-n`, the whole job is approved once and replayed through the send gate | an unattended agent acting on a misread message, or the human drowning in one prompt per call |
+| `ownersword.hooks.wait_guard` | PreToolUse(Bash): denies polling loops that can never end and long jobs wrapped in `timeout` or run in the foreground | an agent spinning for an hour on `pgrep -f X` that matches its own command line, or killing a deploy halfway with `timeout` |
+| `ownersword.hooks.compact_carry` | PreCompact saves the human's messages, edited files and commits straight from the transcript; SessionStart(compact) injects them back | context compaction losing the human's exact words and what was already done |
+| `ownersword.hooks.db_schema_hint` | PostToolUse(Bash): after a psql "column / relation does not exist" error, attaches the real column names or close table names | rounds of guessing column names, sometimes wrong again |
+| `ownersword.hooks.memory_index_guard` | PreToolUse(Write/Edit): keeps the auto-memory index (`MEMORY.md`) short enough to load, optionally requires frontmatter in new notes | the newest memory lines silently falling past the load limit |
+| `ownersword.hooks.owner_typed_confirm` | PreToolUse(MCP): a confirming call's `owner_confirm` must be text the human typed, after the draft was shown | the model, or an injected email, writing its own "yes, send it" |
+| `ownersword.send_gate` | two-call draft / confirm gate with an atomic claim and an audit table (SQLite) | a send / pay / delete tool acting on the first call, or twice |
+| `ownersword.bridge` | an event-driven agent's reads run live, writes are recorded as `PENDING-n`, the whole job is approved once and replayed through the send gate | an unattended agent acting on a misread message, or the human drowning in one prompt per call |
+
+## Install
+
+```bash
+pip install ownersword
+```
+
+No runtime dependencies. The hooks are plain scripts: wire them with `python3 -m ownersword.hooks.<name>`
+using the Python the package is installed in, or point Claude Code at the file path inside the installed
+package (`python3 -c "import ownersword.hooks, os; print(os.path.dirname(ownersword.hooks.__file__))"`).
 
 ## Hooks
 
@@ -33,21 +43,21 @@ pure function (`check`, `decide`, `build_hint`, `facts`) so it can be tested wit
 {
   "hooks": {
     "PreToolUse": [
-      {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 /path/to/ownersword/hooks/wait_guard.py"}]},
-      {"matcher": "Write|Edit|MultiEdit", "hooks": [{"type": "command", "command": "python3 /path/to/ownersword/hooks/memory_index_guard.py"}]},
-      {"matcher": "mcp__.*", "hooks": [{"type": "command", "command": "python3 /path/to/ownersword/hooks/owner_typed_confirm.py"}]}
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 -m ownersword.hooks.wait_guard"}]},
+      {"matcher": "Write|Edit|MultiEdit", "hooks": [{"type": "command", "command": "python3 -m ownersword.hooks.memory_index_guard"}]},
+      {"matcher": "mcp__.*", "hooks": [{"type": "command", "command": "python3 -m ownersword.hooks.owner_typed_confirm"}]}
     ],
     "PostToolUse": [
-      {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 /path/to/ownersword/hooks/db_schema_hint.py"}]}
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 -m ownersword.hooks.db_schema_hint"}]}
     ],
     "PostToolUseFailure": [
-      {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 /path/to/ownersword/hooks/db_schema_hint.py"}]}
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 -m ownersword.hooks.db_schema_hint"}]}
     ],
     "PreCompact": [
-      {"hooks": [{"type": "command", "command": "python3 /path/to/ownersword/hooks/compact_carry.py --save"}]}
+      {"hooks": [{"type": "command", "command": "python3 -m ownersword.hooks.compact_carry --save"}]}
     ],
     "SessionStart": [
-      {"matcher": "compact", "hooks": [{"type": "command", "command": "python3 /path/to/ownersword/hooks/compact_carry.py --inject"}]}
+      {"matcher": "compact", "hooks": [{"type": "command", "command": "python3 -m ownersword.hooks.compact_carry --inject"}]}
     ]
   }
 }
@@ -81,7 +91,7 @@ Notes:
 ## Send gate
 
 ```python
-from send_gate import SendGate, word_list_check
+from ownersword.send_gate import SendGate, word_list_check
 
 gate = SendGate("outbound.db", ttl_s=3600, min_age_s=10, confirm_check=word_list_check(["send", "yes"]))
 send_email = gate.gated("send_email",
@@ -102,7 +112,7 @@ draft (`UPDATE ... WHERE state = 'draft'`). Every event goes to the `audit` tabl
 ## Record and replay
 
 ```python
-from bridge import Bridge, submit, approve
+from ownersword.bridge import Bridge, submit, approve
 
 b = Bridge(read_tools={"find_customer": crm.find}, write_tools={"create_order", "send_email"},
            never={"delete_customer", "transfer_money"})
@@ -141,5 +151,6 @@ OwnersWord takes a different route and covers more ground:
 ## Tests
 
 ```bash
-python3 -m pytest -q tests
+pip install pytest
+python3 -m pytest -q tests   # runs from a plain checkout; src/ is put on sys.path by tests/conftest.py
 ```

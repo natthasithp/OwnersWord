@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 import pytest
 
-from send_gate import SendGate, args_hash, word_list_check
+from ownersword.send_gate import SendGate, args_hash, word_list_check
 
 
 class Clock:

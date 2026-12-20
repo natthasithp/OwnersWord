@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-import compact_carry as cc
+from ownersword.hooks import compact_carry as cc
 
 HOOK = os.path.join(os.path.dirname(cc.__file__), "compact_carry.py")
 SID = "session-abc12345"

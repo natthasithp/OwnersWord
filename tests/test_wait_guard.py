@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-import wait_guard
+from ownersword.hooks import wait_guard
 
 HOOK = os.path.join(os.path.dirname(wait_guard.__file__), "wait_guard.py")
 
