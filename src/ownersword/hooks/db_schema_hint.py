@@ -93,6 +93,8 @@ def _tokens(cmd: str) -> list:
 def parse_target(cmd: str) -> dict:
     """{"container": str|None, "host", "port", "user", "dbname"} of the first psql call, then the configured defaults."""
     out = _parse(cmd)
+    if out["container"] and out["host"] in ("localhost", "127.0.0.1", "::1"):
+        out["host"] = out["port"] = None        # the container's own server: its socket needs no password
     if not out["host"]:
         out["container"] = out["container"] or os.environ.get("DB_SCHEMA_HINT_CONTAINER") or None
     out["user"] = out["user"] or os.environ.get("DB_SCHEMA_HINT_USER") or None

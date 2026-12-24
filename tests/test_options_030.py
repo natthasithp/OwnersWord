@@ -183,3 +183,10 @@ def test_context_handoff_prune_keeps_foreign_files(tmp_path, monkeypatch):
     assert context_handoff.quiet("s1", 200000) is False
     assert (tmp_path / "notes.txt").exists() and not (tmp_path / "old.ctx").exists()
     assert context_handoff.quiet("s1", 200001) is True
+
+
+def test_db_loopback_host_inside_a_container_uses_the_socket():
+    t = db_schema_hint.parse_target("docker exec pg psql -h localhost -U u -d shop -c 'select 1'")
+    assert (t["container"], t["host"]) == ("pg", None)            # over TCP the lookup would need a password
+    assert db_schema_hint.parse_target("docker exec pg psql -h db2 -U u -d shop")["host"] == "db2"
+    assert db_schema_hint.parse_target("psql -h localhost -U u -d shop")["host"] == "localhost"
