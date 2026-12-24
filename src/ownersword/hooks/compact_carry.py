@@ -20,6 +20,10 @@ Environment:
   COMPACT_CARRY_DIR        note folder (default ~/.claude/compact-carry, created mode 700, notes mode 600)
   COMPACT_CARRY_KEEP_DAYS  notes older than this are deleted on save (default 14)
   COMPACT_CARRY_REF_RE     optional regex; group 1 (or the whole match) is listed as a reference
+  COMPACT_CARRY_REF_TOOLS  optional "tool:argument" list (comma separated); that argument of a matching tool call
+                           (last part of an MCP name counts) is listed as a reference too
+  COMPACT_CARRY_COUNT_RE   optional regex; Bash commands that match (heredocs excluded) are counted in the note
+  COMPACT_CARRY_COUNT_LABEL  label of that count (default "matching commands run")
   COMPACT_CARRY_LOG        optional log file path (counts only, never prompt text)
 
 Fails open: any internal error means exit 0 with no output, so compaction is never blocked.
@@ -96,8 +100,26 @@ def _ref_re() -> re.Pattern | None:
         return None
 
 
+def _ref_tools() -> dict:
+    """{tool name: argument name} from COMPACT_CARRY_REF_TOOLS"""
+    pairs = [p.strip().split(":", 1) for p in (os.environ.get("COMPACT_CARRY_REF_TOOLS") or "").split(",") if ":" in p]
+    return {t.strip(): a.strip() for t, a in pairs}
+
+
+def _count_re() -> re.Pattern | None:
+    pat = os.environ.get("COMPACT_CARRY_COUNT_RE")
+    if not pat:
+        return None
+    try:
+        return re.compile(pat)
+    except re.error:
+        _log("bad COMPACT_CARRY_COUNT_RE")
+        return None
+
+
 def facts(entries, ref_re: re.Pattern | None = None) -> dict:
-    """Pure: transcript entries (dicts) -> {prompts, files, commits, refs}."""
+    """Transcript entries (dicts) -> {prompts, files, commits, refs} (+ count when COMPACT_CARRY_COUNT_RE is set)."""
+    ref_tools, count_re, count = _ref_tools(), _count_re(), 0
     prompts: list[str] = []
     files: list[str] = []
     commits: list[str] = []
@@ -135,6 +157,12 @@ def facts(entries, ref_re: re.Pattern | None = None) -> dict:
                     cmd = str(inp.get("command") or "")
                     if COMMIT_RE.search(cmd):
                         pending[c.get("id")] = (cmd, "<<" in cmd)
+                    if count_re is not None and "<<" not in cmd and count_re.search(cmd):
+                        count += 1
+                elif name.rsplit("__", 1)[-1] in ref_tools:
+                    ref = str(inp.get(ref_tools[name.rsplit("__", 1)[-1]]) or "")
+                    if ref and ref not in refs:
+                        refs.append(ref)
             elif c.get("type") == "tool_result" and c.get("tool_use_id") in pending:
                 cmd, heredoc = pending.pop(c.get("tool_use_id"))
                 hashes = [] if c.get("is_error") else [a or b for a, b in HASH_RE.findall(_result_text(c))]
@@ -143,7 +171,10 @@ def facts(entries, ref_re: re.Pattern | None = None) -> dict:
                 m = re.search(r"-C\s+(\S+)", cmd)
                 repo = (" @ " + m.group(1)) if m else ""
                 commits.append((hashes[-1] if hashes else "(no hash seen, check git log)") + repo)
-    return {"prompts": prompts, "files": files, "commits": commits, "refs": refs}
+    out = {"prompts": prompts, "files": files, "commits": commits, "refs": refs}
+    if count_re is not None:
+        out["count"] = count
+    return out
 
 
 def render(f: dict) -> str:
@@ -155,6 +186,8 @@ def render(f: dict) -> str:
         out.append("- references mentioned: " + ", ".join(f["refs"][:MAX_REFS]))
     if f.get("commits"):
         out.append("- commits made (%d): %s" % (len(f["commits"]), ", ".join(f["commits"][-20:])))
+    if "count" in f:
+        out.append("- %s: %d" % (os.environ.get("COMPACT_CARRY_COUNT_LABEL") or "matching commands run", f["count"]))
     if f.get("files"):
         out.append("- files edited or written (%d, newest last):" % len(f["files"]))
         out += ["  - " + p for p in f["files"][-MAX_FILES:]]

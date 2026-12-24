@@ -17,8 +17,11 @@ the agent to add the state, the next steps and the open questions to that file.
 
 Environment:
   CONTEXT_HANDOFF_AT        token threshold (default 150000)
+  CONTEXT_HANDOFF_REPEAT    after a notice, stay quiet until the session grew by this many tokens (default 0 =
+                            every prompt); needs CONTEXT_HANDOFF_STATE_DIR
+  CONTEXT_HANDOFF_STATE_DIR folder that remembers the size at each session's last notice (one small file each)
   CONTEXT_HANDOFF_NOTE_DIR  folder for hand-off notes (no note file when unset)
-  CONTEXT_HANDOFF_ADVICE    replaces the advice text ({tokens} and {note} are filled in)
+  CONTEXT_HANDOFF_ADVICE    replaces the advice text ({tokens}, {tokens_k} and {note} are filled in)
   CONTEXT_HANDOFF_LOG       optional log file path (no log when unset)
 
 Fails open: any internal error means exit 0 with no output.
@@ -30,8 +33,10 @@ import json
 import os
 import re
 import sys
+import time
 
 TAIL_BYTES = 4 * 1024 * 1024
+STATE_KEEP_S = 30 * 86400
 
 ADVICE = (
     "This session's context is about {tokens} tokens. If the new message continues the current task, "
@@ -93,13 +98,43 @@ def advice(tokens: int, threshold: int, note_path: str | None = None) -> str | N
     if threshold <= 0 or tokens < threshold:
         return None
     note = (" and save it in %s" % note_path) if note_path else ""
-    return _cfg("CONTEXT_HANDOFF_ADVICE", ADVICE).replace("{tokens}", str(tokens)).replace("{note}", note)
+    return _cfg("CONTEXT_HANDOFF_ADVICE", ADVICE).replace("{tokens_k}", str(tokens // 1000)) \
+        .replace("{tokens}", str(tokens)).replace("{note}", note)
+
+
+def _safe(session_id: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", session_id or "session")[:80]
+
+
+def quiet(session_id: str, tokens: int) -> bool:
+    """True = this session was told recently (CONTEXT_HANDOFF_REPEAT) · otherwise remembers this notice."""
+    folder, repeat = os.environ.get("CONTEXT_HANDOFF_STATE_DIR"), int(_cfg("CONTEXT_HANDOFF_REPEAT", "0"))
+    if not folder or repeat <= 0:
+        return False
+    path = os.path.join(folder, _safe(session_id) + ".ctx")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            if tokens < int(fh.read().strip() or 0) + repeat:
+                return True
+    except (OSError, ValueError) as e:
+        if not isinstance(e, FileNotFoundError):
+            _log("state unreadable %s" % type(e).__name__)
+    try:
+        os.makedirs(folder, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(str(tokens))
+        old = time.time() - STATE_KEEP_S
+        for fn in os.listdir(folder):
+            if fn.endswith(".ctx") and os.path.getmtime(os.path.join(folder, fn)) < old:
+                os.remove(os.path.join(folder, fn))
+    except OSError as e:
+        _log("state not written %s" % type(e).__name__)
+    return False
 
 
 def write_note(folder: str, session_id: str, tokens: int, cwd: str, transcript: str) -> str:
     """Create the hand-off note skeleton once (an existing note is never overwritten) and return its path."""
-    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id or "session")[:80]
-    path = os.path.join(folder, "%s.md" % safe)
+    path = os.path.join(folder, "%s.md" % _safe(session_id))
     os.makedirs(folder, exist_ok=True)
     if not os.path.exists(path):
         ts = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
@@ -116,7 +151,7 @@ def main() -> int:
         threshold = int(_cfg("CONTEXT_HANDOFF_AT", "150000"))
         transcript = str(data.get("transcript_path") or "")
         tokens = context_tokens(transcript) if transcript else 0
-        if tokens < threshold:
+        if tokens < threshold or quiet(str(data.get("session_id") or ""), tokens):
             return 0
         note_path = None
         folder = os.environ.get("CONTEXT_HANDOFF_NOTE_DIR")

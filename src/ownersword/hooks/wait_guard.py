@@ -77,7 +77,7 @@ def _self_match(pat: str, cmd: str) -> bool:
 def _long_job_re(long_job: str) -> re.Pattern:
     """An *invocation* of the long job (start of a statement or after bash/sh/exec/then/do/else)."""
     return re.compile(
-        r"(?:\b(?:bash|sh|exec|then|do|else)\s+|^\s*|[;&|(!]\s*)(?:%s)?[\w./-]*(?:%s)" % (TIMEOUT_PREFIX, long_job),
+        r"(?:(?<![\w.])(?:bash|sh|exec|then|do|else)\s+|^\s*|[;&|(!]\s*)(?:%s)?[\w./-]*(?:%s)" % (TIMEOUT_PREFIX, long_job),
         re.M,
     )
 

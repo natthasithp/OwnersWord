@@ -19,9 +19,12 @@ Environment:
   MEMIDX_LINE_MAX        default 180
   MEMIDX_BYTES_MAX       default 23000 (headroom under the ~25 KB load limit)
   MEMIDX_LINES_MAX       default 190
+  MEMIDX_DENY_LINK_RE    optional regex for links that belong elsewhere; an edit that ADDS one is denied
+  MEMIDX_DENY_LINK_HINT  where such a link goes instead (shown in the reason)
   MEMIDX_NOTES_DIR       directory whose new notes need frontmatter (optional)
   MEMIDX_REQUIRE_KEY     frontmatter key required in new notes (optional)
-  MEMIDX_REQUIRE_VALUES  comma-separated allowed values for that key (optional)
+  MEMIDX_REQUIRE_VALUES  comma-separated allowed values for that key (optional, case-insensitive)
+  MEMIDX_REQUIRE_HINT    extra sentence for that denial, e.g. where other notes belong (optional)
   MEMIDX_LOG             optional log file path
 
 Fails open: any internal error means exit 0 with no output.
@@ -104,14 +107,19 @@ def _check_note(path: str, tool: str, tool_input: dict) -> str | None:
     key = os.environ.get("MEMIDX_REQUIRE_KEY")
     if not (notes and key and tool == "Write" and path.endswith(".md")):
         return None
-    if os.path.dirname(os.path.abspath(path)) != os.path.abspath(os.path.expanduser(notes)) or os.path.exists(path):
+    # realpath: the notes folder is often reached through a symlink
+    if os.path.realpath(os.path.dirname(path)) != os.path.realpath(os.path.expanduser(notes)) or os.path.exists(path):
         return None
+    if os.path.basename(path) == (os.environ.get("MEMIDX_INDEX_NAME") or "MEMORY.md"):
+        return None
+    hint = os.environ.get("MEMIDX_REQUIRE_HINT")
+    hint = ". " + hint if hint else ""
     allowed = [v.strip() for v in (os.environ.get("MEMIDX_REQUIRE_VALUES") or "").split(",") if v.strip()]
     val = frontmatter(str(tool_input.get("content") or "")).get(key)
     if val is None:
-        return "a new note needs frontmatter `%s:`%s" % (key, " (one of: %s)" % ", ".join(allowed) if allowed else "")
-    if allowed and val not in allowed:
-        return "frontmatter `%s: %s` is not allowed; use one of: %s" % (key, val, ", ".join(allowed))
+        return "a new note needs frontmatter `%s:`%s" % (key, " (one of: %s)" % ", ".join(allowed) if allowed else "") + hint
+    if allowed and val.lower() not in [a.lower() for a in allowed]:
+        return "frontmatter `%s: %s` is not allowed; use one of: %s" % (key, val, ", ".join(allowed)) + hint
     return None
 
 
@@ -137,6 +145,11 @@ def check(tool: str, tool_input: dict, current: str | None = None) -> str | None
         for old, new in _edits(tool, tool_input):
             added += new_lines(old, new, current)
             after = after.replace(old, new, 1) if old else after + new
+    deny = os.environ.get("MEMIDX_DENY_LINK_RE")
+    if deny:
+        pairs = [(current, after)] if tool == "Write" else _edits(tool, tool_input)
+        if sum(len(re.findall(deny, new)) - len(re.findall(deny, old)) for old, new in pairs) > 0:
+            return "this kind of link does not belong in the index. " + (os.environ.get("MEMIDX_DENY_LINK_HINT") or "")
     long = [ln for ln in added if len(ln) > line_max]
     if long:
         return ("%d new index line(s) longer than %d characters (first: %d). Keep one short line per note - "

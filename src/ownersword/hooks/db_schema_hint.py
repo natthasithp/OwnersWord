@@ -20,6 +20,14 @@ command is ever pasted into SQL text, and no shell is involved.
 
 Environment:
   DB_SCHEMA_HINT_TIMEOUT   seconds per psql call (default 6)
+  DB_SCHEMA_HINT_CONTAINER, _USER, _DBNAME
+                           used when the command's own value is missing or a shell variable (a command with an
+                           explicit -h host is never moved into the default container)
+  DB_SCHEMA_HINT_CATALOG_USER
+                           role that reads the catalogue instead of the command's role; a narrow role does not see
+                           every table, and "no such table" would then be wrong
+  DB_SCHEMA_HINT_ALL_DBS   "1" = when a table is not in this database, look in the server's other databases too
+  DB_SCHEMA_HINT_NOT_FOUND optional sentence added when nothing close exists anywhere
   DB_SCHEMA_HINT_LOG       optional log file path
 
 Fails open: any internal error means exit 0 with no output.
@@ -50,6 +58,7 @@ COLUMNS_SQL = ("SELECT table_schema || '.' || table_name || '|' || "
                "FROM information_schema.columns WHERE table_name = :'v' "
                "AND table_schema NOT IN ('pg_catalog','information_schema') "
                "GROUP BY table_schema, table_name;\n")
+DATABASES_SQL = "SELECT datname FROM pg_database WHERE NOT datistemplate AND datallowconn;\n"
 TABLES_SQL = ("SELECT table_schema || '|' || table_name FROM information_schema.tables "
               "WHERE table_schema NOT IN ('pg_catalog','information_schema');\n")
 
@@ -82,23 +91,44 @@ def _tokens(cmd: str) -> list:
 
 
 def parse_target(cmd: str) -> dict:
-    """Pure: {"container": str|None, "host", "port", "user", "dbname"} read from the first psql call."""
+    """{"container": str|None, "host", "port", "user", "dbname"} of the first psql call, then the configured defaults."""
+    out = _parse(cmd)
+    if not out["host"]:
+        out["container"] = out["container"] or os.environ.get("DB_SCHEMA_HINT_CONTAINER") or None
+    out["user"] = out["user"] or os.environ.get("DB_SCHEMA_HINT_USER") or None
+    out["dbname"] = out["dbname"] or os.environ.get("DB_SCHEMA_HINT_DBNAME") or None
+    return out
+
+
+def _container(toks: list) -> str | None:
+    """the container of the first `docker exec [opts] <container>` in these tokens"""
+    for k in range(len(toks) - 1):
+        if toks[k] == "docker" and toks[k + 1] == "exec":
+            j = k + 2
+            while j < len(toks) and toks[j].startswith("-"):
+                j += 2 if (toks[j] in _DOCKER_OPTS_WITH_VALUE and "=" not in toks[j]) else 1
+            if j < len(toks) and toks[j] not in ("sh", "bash") and re.match(r"^[A-Za-z0-9][\w.-]*$", toks[j]):
+                return toks[j]
+            return None
+    return None
+
+
+def _parse(cmd: str, depth: int = 0) -> dict:
+    """Pure: the target written in the command itself."""
     toks = _tokens(cmd)
+    if depth < 3 and not any(t == "psql" or t.endswith("/psql") for t in toks):
+        # `sh -c '... psql ...'` or VAR="... psql ...": the call sits inside one quoted word
+        for k, t in enumerate(toks):
+            if re.search(r"\bpsql\s", t) and len(t) < len(cmd):
+                inner = _parse(re.sub(r"^\w+=", "", t), depth + 1)
+                inner["container"] = inner["container"] or _container(toks[:k])
+                return inner
     out = {"container": None, "host": None, "port": None, "user": None, "dbname": None}
     try:
         i = toks.index("psql") if "psql" in toks else next(k for k, t in enumerate(toks) if t.endswith("/psql"))
     except StopIteration:
         return out
-    # docker exec [opts] <container> ... psql
-    for k in range(i):
-        if toks[k] == "docker" and k + 1 < i and toks[k + 1] == "exec":
-            j = k + 2
-            while j < i and toks[j].startswith("-"):
-                opt = toks[j]
-                j += 2 if (opt in _DOCKER_OPTS_WITH_VALUE and "=" not in opt) else 1
-            if j < i and toks[j] not in ("sh", "bash") and re.match(r"^[A-Za-z0-9][\w.-]*$", toks[j]):
-                out["container"] = toks[j]
-            break
+    out["container"] = _container(toks[:i])
     j = i + 1
     while j < len(toks):
         t = toks[j]
@@ -170,24 +200,59 @@ def _with_var(argv: list, value: str) -> list:
     return argv + ["-v", "v=%s" % value]
 
 
+def _other_databases(name: str, target: dict, run: Runner) -> list:
+    """lines naming close tables in the server's other databases (DB_SCHEMA_HINT_ALL_DBS=1), at most 8"""
+    if os.environ.get("DB_SCHEMA_HINT_ALL_DBS") != "1":
+        return []
+    out = []
+    for db in run(psql_argv(target), DATABASES_SQL):
+        if db == target.get("dbname") or not _SAFE_VALUE.match(db):
+            continue
+        try:
+            rows = [ln.split("|", 1) for ln in run(psql_argv(dict(target, dbname=db)), TABLES_SQL) if ln.count("|") == 1]
+        except (RuntimeError, OSError, subprocess.SubprocessError) as e:  # one unreadable database must not hide the rest
+            _log("database skipped %s" % type(e).__name__)
+            continue
+        near = close_tables(name, [(s, n) for s, n in rows])
+        if near:
+            out.append((name.lower() not in [n.strip('"').lower() for n in near], "  database %s: %s" % (db, ", ".join(near[:10]))))
+    return [ln for _, ln in sorted(out, key=lambda x: x[0])][:8]
+
+
+def _missing_table(name: str, target: dict, role: str | None, run: Runner) -> list:
+    """lines about a table the failed command could not see"""
+    where = "in database %s" % target["dbname"] if target.get("dbname") else "in this database"
+    rows = [ln.split("|", 1) for ln in run(psql_argv(target), TABLES_SQL) if ln.count("|") == 1]
+    here = [s for s, n in rows if n == name]
+    if here and role and role != target["user"]:
+        return ['table "%s" EXISTS %s (schema %s), but role %s cannot see it (search_path or grants); the name is not '
+                "wrong: use a role that can, or write %s.%s" % (name, where, ", ".join(here), role, here[0], name)]
+    near = close_tables(name, [(s, n) for s, n in rows])
+    others = _other_databases(name, target, run)
+    if near:
+        return ['no table "%s" visible %s - close matches: %s' % (name, where, ", ".join(near))] + others
+    if others:
+        return ['no table "%s" %s - other databases on this server:' % (name, where)] + others
+    more = os.environ.get("DB_SCHEMA_HINT_NOT_FOUND")
+    return ['no table "%s" and nothing close %s - check that you are connected to the right database, and that this '
+            "role can see the schema%s" % (name, where, ". " + more if more else "")]
+
+
 def build_hint(cmd: str, text: str, run: Runner = run_psql) -> str | None:
     """The hint for a failed psql command, or None. `run(argv, sql)` returns output lines (injectable)."""
     if not re.search(r"\bpsql\b", cmd or "") or "does not exist" not in (text or ""):
         return None
-    base = psql_argv(parse_target(cmd))
+    target = parse_target(cmd)
+    role = target["user"]
+    target["user"] = os.environ.get("DB_SCHEMA_HINT_CATALOG_USER") or role
+    base = psql_argv(target)
     lines: list = []
     m = REL_ERR.search(text)
     if m:
         t = m.group(1).replace('"', "").split(".")[-1]
         if not NAME.match(t):
             return None
-        rows = [ln.split("|", 1) for ln in run(base, TABLES_SQL) if ln.count("|") == 1]
-        near = close_tables(t, [(s, n) for s, n in rows])
-        if near:
-            lines.append('no table "%s" visible here - close matches: %s' % (m.group(1), ", ".join(near)))
-        else:
-            lines.append('no table "%s" and nothing close in this database - check that you are connected to the '
-                         "right database, and that this role can see the schema" % m.group(1))
+        lines += _missing_table(t, target, role, run)
     else:
         m = COL_ERR.search(text)
         if not m:
@@ -197,13 +262,19 @@ def build_hint(cmd: str, text: str, run: Runner = run_psql) -> str | None:
         for t in names:
             if t not in seen and NAME.match(t):
                 seen.append(t)
-        found = []
+        found, missing = [], []
         for t in seen[:MAX_TABLES]:
-            for row in run(_with_var(base, t), COLUMNS_SQL):
+            rows = run(_with_var(base, t), COLUMNS_SQL)
+            for row in rows:
                 qual, _, cols = row.partition("|")
                 parts = [c for c in cols.split(", ") if c]
                 more = " ... (+%d)" % (len(parts) - MAX_COLS) if len(parts) > MAX_COLS else ""
                 found.append("  %s: %s%s" % (qual, ", ".join(parts[:MAX_COLS]), more))
+            if not rows:
+                missing.append(t)
+        asked = os.environ.get("DB_SCHEMA_HINT_ALL_DBS") == "1" or os.environ.get("DB_SCHEMA_HINT_NOT_FOUND")
+        for t in missing if (found or asked) else []:
+            found += ["  " + ln for ln in _missing_table(t, target, role, run)]
         if not found:
             return None
         lines.append('no column "%s" - real columns:' % m.group(1))
