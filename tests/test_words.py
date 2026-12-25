@@ -50,3 +50,28 @@ def test_word_list_accepts(text):
 def test_word_list_extra_words():
     assert word_list_check(["send"])("send it to Dana") is not True
     assert word_list_check(["send"], also=["to Dana"])("send it to Dana") is True
+
+
+LATER = ["send it tomorrow", "send it after lunch", "send it once he pays", "send me the draft", "send nothing", "ส่งวันจันทร์", "ส่งหลังเที่ยง",
+         "ส่งพรุ่งนี้", "ส่งได้ป่าว", "they told me:\nsend it", "the customer said\nsend it", "ลูกค้าพิมพ์มาว่า\nส่ง", "send it\ncancel that",
+         "ส่ง\nยกเลิก", "send it\nactually no", "ส่งเลย\nเอ๊ะ รอ", "a", "ส"]
+
+
+@pytest.mark.parametrize("typed", LATER)
+def test_hook_refuses_any_word_it_does_not_know(typed):
+    for quote in {typed, *typed.splitlines()}:
+        assert otc.decide(confirm_input(quote), lines(base_transcript(typed)))[0], quote
+
+
+@pytest.mark.parametrize("typed", ["send it", "Go ahead", "approved", "confirm", "sign it", "pay it now", "ส่งได้เลย", "อนุมัติครับ", "เซ็นเลย", "ok, send 3", "👍",
+                                   "cancel it", "ยกเลิก", "send it\nand write to Dana about the box"])
+def test_hook_accepts_plain_orders(typed):
+    assert otc.decide(confirm_input(typed.splitlines()[0]), lines(base_transcript(typed))) == (None, "ok")
+
+
+def test_hook_extra_words(monkeypatch):
+    entries = lines(base_transcript("send it to Dana"))
+    assert otc.decide(confirm_input("send it to Dana"), entries)[0]
+    monkeypatch.setenv("OWNER_CONFIRM_WORDS", "to Dana, ship")
+    assert otc.decide(confirm_input("send it to Dana"), entries) == (None, "ok")
+    assert otc.decide(confirm_input("to Dana"), lines(base_transcript("to Dana")))[0] is None      # an extra word is a go word of yours
