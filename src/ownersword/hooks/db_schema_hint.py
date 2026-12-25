@@ -12,7 +12,8 @@ This hook only acts on the error, and attaches the real names right away:
 
 It reconnects with the same target as the failed command: `-h/--host`, `-p/--port`, `-U/--username`,
 `-d/--dbname`, plus an optional `docker exec [opts] <container>` prefix. Values it cannot read (shell
-variables) are left out so psql falls back to its own defaults (PGHOST, PGUSER ...).
+variables) are left out so psql falls back to its own defaults (PGHOST, PGUSER ...). When one command holds several
+psql calls, the call that contains the wrong name decides.
 
 Safety: catalogue queries are constant SQL read from stdin; the table name travels as a psql variable
 (`-v v=<name>` and `:'v'` in the SQL) after it passed a strict identifier check. Nothing from the
@@ -86,8 +87,94 @@ def _log(msg: str) -> None:
 def _tokens(cmd: str) -> list:
     try:
         return shlex.split(cmd, comments=False, posix=True)
-    except ValueError:
-        return cmd.split()
+    except ValueError:                          # an open quote, as in one call cut out of `sh -c '...; ...'`
+        return [t.strip("'\"") for t in cmd.split()]
+
+
+_JUST_TEXT = re.compile(r"\s*(?:echo|printf|grep|rg|git|#)(?!\S)")       # "psql" in quotes here is only a word
+
+
+def _segments(cmd: str) -> list:
+    """Pure: [separator before it, text, [where a psql outside quotes starts]] for each part between ; & | and newlines"""
+    out, quote, start, i, sep, bare = [], "", 0, 0, "", []
+    for m in re.finditer(r"\\.|['\";&|\n]|(?<![\w-])psql(?=\s)", cmd, re.S):
+        c, i = m[0], m.start()
+        if quote == "'" and c[0] == "\\" and c[1:] == "'":
+            quote = ""                          # no escapes between single quotes
+        elif quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c == "psql":
+            bare.append(i - start)
+        elif c in ";&|\n" and not (c == "&" and (cmd[i - 1:i] == ">" or cmd[i + 1:i + 2] == ">")):
+            if c == "|" and i == start and sep == "|":          # "||" is not a pipe
+                sep, start = ";", i + 1
+                continue
+            out.append([sep, cmd[start:i], bare])
+            sep, start, bare = c, i + 1, []
+    return out + [[sep, cmd[start:], bare]]
+
+
+def _calls_in(text: str, bare: list, depth: int) -> list:
+    """Pure: the psql calls of one part; its quoted words are read only when psql stands nowhere outside quotes"""
+    calls = []
+    for k, at in enumerate(bare):
+        before = text[bare[k - 1] if k else 0:at]
+        docker = before.rfind("docker exec ")
+        calls.append((before[docker:] if docker >= 0 else "") + text[at:bare[k + 1] if k + 1 < len(bare) else None])
+    if bare or depth > 2 or "psql" not in text or _JUST_TEXT.match(text):
+        return calls
+    toks = _tokens(text)
+    for k, t in enumerate(toks):                # `sh -c 'psql ...; psql ...'`: two calls, one container
+        if re.search(r"\bpsql\s", t) and len(t) < len(text):
+            box = _container(toks[:k])
+            calls += [c if not box or c.startswith("docker ") else "docker exec %s %s" % (box, c)
+                      for c in _split_calls(re.sub(r"^\w+=", "", t), depth + 1)]
+    return calls
+
+
+def _split_calls(cmd: str, depth: int = 0) -> list:
+    """Pure: the psql calls of one command, each with its own `docker exec <container>` prefix and its own SQL. SQL that
+    comes in through a pipe or a variable is put behind the call it belongs to."""
+    parts = _segments(cmd)
+    calls, waiting, given = [], [], {}
+    for n, (sep, text, bare) in enumerate(parts):
+        here = _calls_in(text, bare, depth)
+        if sep != "|":
+            waiting = []
+        if here:
+            here[0] += "".join(" ; " + w for w in waiting)
+            calls += here
+            waiting = []
+            continue
+        k = n
+        while k + 1 < len(parts) and parts[k + 1][0] == "|" and not parts[k + 1][2]:
+            k += 1
+        name = re.match(r"\s*(?:export\s+)?(\w+)=", text)
+        if name and re.search(r"\$\{?%s\b" % name[1], cmd):
+            given[name[1]] = text
+        elif k + 1 < len(parts) and parts[k + 1][0] == "|" and (sep != "|" or waiting):
+            waiting.append(text)                # `echo '...' | psql`: it feeds the next call
+        elif calls:                             # the rest of a here-document or of a pipe belongs to the call before it
+            calls[-1] += (sep or ";") + text
+    return [c + "".join(" ; " + v for k, v in given.items() if re.search(r"\$\{?%s\b" % k, c)) for c in calls]
+
+
+def failing_call(cmd: str, text: str) -> str:
+    """Pure: of several psql calls, the one the error is about: it holds the SQL line psql printed ("LINE 1: ..."), or
+    else the wrong name. The command unchanged when there is one call, or when no call can be told apart."""
+    wrong = REL_ERR.search(text) or COL_ERR.search(text)
+    calls = _split_calls(cmd) if wrong else []
+    if len(calls) < 2:
+        return cmd
+    name = wrong.group(1).split(".")[-1]        # psql prints an unquoted name in lower case, whatever the SQL said
+    rx = re.compile(r"(?<![\w$])%s(?![\w$])" % re.escape(name), re.I if name == name.lower() else 0)
+    hit = [c for c in calls if rx.search(c)]
+    line = re.search(r"^LINE \d+: (.+)$", text[wrong.end():], re.M)
+    shown = " ".join(line.group(1).strip().strip(".").split()) if line else ""
+    exact = [c for c in hit if len(shown) >= 8 and shown in " ".join(c.split())]
+    return (exact or hit or [cmd])[0]
 
 
 def parse_target(cmd: str) -> dict:
@@ -244,6 +331,7 @@ def build_hint(cmd: str, text: str, run: Runner = run_psql) -> str | None:
     """The hint for a failed psql command, or None. `run(argv, sql)` returns output lines (injectable)."""
     if not re.search(r"\bpsql\b", cmd or "") or "does not exist" not in (text or ""):
         return None
+    cmd = failing_call(cmd, text)
     target = parse_target(cmd)
     role = target["user"]
     target["user"] = os.environ.get("DB_SCHEMA_HINT_CATALOG_USER") or role

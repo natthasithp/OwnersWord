@@ -4,7 +4,8 @@
 Modules:
     ownersword.send_gate   two-call draft / confirm gate with an audit table (SQLite)
     ownersword.bridge      record-then-replay bridge for an event-driven agent
+    ownersword.trust       a kind of action goes alone after N clean decisions in a row; any doubt asks
     ownersword.hooks.*     Claude Code guard hooks, run as `python3 -m ownersword.hooks.<name>`
 """
 
-__version__ = "0.3.1"
+__version__ = "0.4.0"

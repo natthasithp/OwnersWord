@@ -19,6 +19,7 @@ standard library only (pytest for the tests). MIT licensed.
 | `ownersword.hooks.dead_dependency_guard` | PreToolUse(Bash/Write/Edit): a list of retired hosts, imports and commands; new code or commands that bring one back are denied with what to use instead | a retired service, library or CLI quietly coming back because an old example or memory still mentions it |
 | `ownersword.send_gate` | two-call draft / confirm gate with an atomic claim and an audit table (SQLite) | a send / pay / delete tool acting on the first call, or twice |
 | `ownersword.bridge` | an event-driven agent's reads run live, writes are recorded as `PENDING-n`, the whole job is approved once and replayed through the send gate | an unattended agent acting on a misread message, or the human drowning in one prompt per call |
+| `ownersword.trust` | one kind of action may go alone after the person passed it N times in a row; one correction closes it, a share still goes to the person, any doubt asks | a gate that asks about everything until nobody reads it, or an "always allow" switch that never closes again |
 
 ## Install
 
@@ -98,7 +99,8 @@ Notes:
   `origin.kind: human`, and skips tool results, meta entries and subagent (sidechain) entries. Notes are
   written per session id with mode 600 and pruned after the keep window.
 - **db_schema_hint** reconnects with the failed command's own `-h -p -U -d` flags (and an optional
-  `docker exec <container>` prefix). Table names reach SQL only as psql variables (`-v v=name`, `:'v'`),
+  `docker exec <container>` prefix). When one command holds several `psql` calls, the call with the wrong name decides
+  (since 0.4.0; before, always the first one). Table names reach SQL only as psql variables (`-v v=name`, `:'v'`),
   after a strict identifier check; nothing from the command is pasted into SQL.
 - **memory_index_guard** judges only lines an edit adds; existing lines are never re-judged, and an edit
   that shrinks the file always passes.
@@ -185,6 +187,68 @@ approve(gate, pkg, r["draft_id"], "yes, send it",
         executors={"create_order": orders.create, "send_email": mailer.send})
 # create_order runs, its result id replaces PENDING-1, then send_email runs
 ```
+
+## Earned trust
+
+A gate that asks about everything teaches people to click yes without reading. `ownersword.trust` lets one kind of
+action go alone once the person has passed it unchanged N times in a row, and takes that back at the first correction.
+
+```python
+from ownersword.trust import Rule, SqliteStore, Trust
+
+trust = Trust(SqliteStore("trust.db"),
+              kinds={"tag_photo": Rule(clean_in_a_row=8)},          # a kind that is not listed always asks
+              never=["*pay*", "*sign*", "*delete*"])                # never opens, whatever the count
+
+answer = trust.decide("tag_photo", "photo-17")
+if answer:                                     # true only when this one may go alone
+    tag(photo)
+else:
+    ask_the_person(photo, why=answer.reason)   # "5 of 8 clean decisions in a row"
+
+# in the code that handles the person's own answer, never as a tool the agent can call:
+trust.record("tag_photo", "photo-17", "clean", owner_words="yes")   # or "edited" / "rejected"
+```
+
+**The default opens nothing**, and `Rule` has no default for N. **Put payments, signing and deletion on the never
+list**: `Trust` refuses to start with kinds but without one. Patterns match the name you give a kind, not what it does.
+
+| Setting (`Rule`) | Default | Meaning |
+|---|---|---|
+| `clean_in_a_row` | none | clean decisions in a row that open the kind |
+| `sample_every` | 6 | 1 in this many still goes to the person; it keeps asking until they decide one |
+| `max_age_days` | 45 | trust lapses when the person passed none for this long |
+| `same_moment_s` | 30 | yeses closer together than this count as one decision |
+| `was` | none | earlier names of the kind; its closings and used references come along |
+
+| What happens | Answer |
+|---|---|
+| the person edits or rejects one, also one that already went alone | closed at once, count back to zero |
+| `trust.revoke("tag_photo")`, or `trust.revoke()` for everything | closed until `resume("tag_photo", owner_words)`, or `resume(owner_words=...)` for everything, then from zero |
+| the same reference is decided twice | counted once, ever; the same item never goes alone twice |
+| unknown kind, new name for a kind, clock moved back | ask |
+| a log entry deleted, changed or out of order, storage down or locked | ask |
+| the words are not a plain go-ahead ("yes, but change the date") | `TrustError`, nothing recorded |
+
+`history(kind)` returns the log; every action that went alone is written there with its reason **before** you get the
+yes. `status(kind)` is for a screen. For a button instead of typed words, pass `confirm_check`. For your own storage,
+write two methods (`read`, `append`) and run `ownersword.trust.check_store` on it in your tests.
+
+What it does not do:
+
+- **It counts decisions, it does not judge them.** N good photo tags say nothing about a harder one: keep kinds narrow.
+- **It trusts the code that calls `record()`.** An agent that can call it, or write the file, can earn trust for itself.
+  `key=` makes a rewritten log visible to anyone without the key; an older copy of the whole file put back is not noticed.
+- **A yes can still be overtaken** by a `revoke()` that arrives a moment later, while the action is already running.
+- A damaged log stays shut: start a new file, everything earns trust again from zero. After a clock that jumped ahead,
+  everything asks until a decision is recorded at the right time, and that kind earns trust again from zero.
+- **A rename goes one way.** `was` carries the log from the old name to the new one. If you go
+  back to the old name, list the new one in its `was`, or corrections made in between are not seen.
+- An item held back as a sample may go alone when it is asked again after the person passed another one.
+- The whole log is read for each answer. That is fine for thousands of decisions, not for millions.
+
+[actiongraph-ai](https://pypi.org/project/actiongraph-ai/) also gives autonomy after good outcomes. This one is tied to
+the person's own decisions, with a never list and a share that keeps going to them.
 
 ## How this differs from human-gate
 
