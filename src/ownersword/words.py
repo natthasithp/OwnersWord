@@ -21,16 +21,16 @@ FILLERS = ("it", "this", "that", "them", "now", "please", "ok", "okay", "yes", "
 
 GO_WORDS = ("send", "approve", "approved", "confirm", "confirmed", "sign", "pay", "ok", "okay", "yes", "go ahead", "do it", "👍",
             "ส่ง", "อนุมัติ", "ยืนยัน", "เซ็น", "จ่าย", "โอเค", "ตกลง")   # no "cancel": under a draft to send it means stop; add it with OWNER_CONFIRM_WORDS
-_TAG_BLOCK = re.compile(r"<(pasted_content|system-reminder)\b[^>]*>.*?</\1\b[^>]*>", re.S | re.I)
-_TAG = re.compile(r"<\s*/?\s*(?:pasted_content|system-reminder|task-notification|cross-session[\w-]*|webhook[\w-]*)\b", re.I)
-CLOCK = re.compile(r"(?<![\d.,])\d{1,2}[.:]\d{2}(?!\d)")        # "send it 17:30" is an order for later
+_TAG_BLOCK = re.compile(r"<(pasted_content|system-reminder|ide_opened_file|ide_selection)\b[^>]*>.*?</\1\b[^>]*>", re.S | re.I)
+_TAG = re.compile(r"<\s*/?\s*(?:pasted_content|system-reminder|ide_opened_file|ide_selection|task-notification|cross-session[\w-]*|webhook[\w-]*)\b", re.I)
+CLOCK = re.compile(r"(?<![\d.,])\d{1,2}[.:,]\d{2}(?!\d)")       # "send it 17:30" is an order for later
 _SKIN = re.compile("[\ufe0e\ufe0f\U0001F3FB-\U0001F3FF]")         # emoji variants of the same sign
 
 
 def typed_lines(text) -> list:
     """The lines the human wrote: pasted blocks, app notes and quoted ("> ...") lines are taken out."""
     text = str(text or "")
-    if len(_TAG.findall(text)) > 200:                        # nobody types a go-ahead next to that much pasted text
+    if len(_TAG.findall(text)) > 50:                         # nobody types a go-ahead next to that much pasted text
         return []
     text = _TAG_BLOCK.sub("\n", text)
     if _TAG.search(text):
@@ -50,7 +50,7 @@ def refuses(text, pattern: str = "") -> bool:
         return True
     try:
         return bool(pattern and re.search(pattern, text, re.I))
-    except re.error:
+    except Exception:  # noqa: BLE001 - re also raises OverflowError and RecursionError; none may skip the check
         return False
 
 
@@ -59,11 +59,10 @@ def whole_line(quote, message, pattern: str = "", go=None) -> bool:
     whole lines of it. Any other line ("tomorrow", "nvm", "and change the price") means: ask again."""
     lines, go = typed_lines(message), go or GO_WORDS
     want = flat(quote) or str(quote or "").strip()
-    if not want or any(refuses(ln, pattern) or not only_words(ln, (*go, *FILLERS)) for ln in lines):
+    if not want or len(lines) > 50 or any(refuses(ln, pattern) or not only_words(ln, (*go, *FILLERS)) for ln in lines):
         return False
-    stops = [only_words(ln, ("cancel", "ยกเลิก")) for ln in lines]
-    if any(stops) and not all(stops):                        # "send it" and "cancel" in one message
-        return False
+    if any(re.search(r"cancel|ยกเลิก", ln, re.I) for ln in lines) and not all(only_words(ln, ("cancel", "ยกเลิก")) for ln in lines):
+        return False                                         # "send it, cancel": only a plain "cancel" may pass, if you added it
     have = [flat(ln) or ln for ln in lines]
     return any(" ".join(have[a:b]) == want and any(only_words(ln, go) for ln in lines[a:b])
                for a in range(len(have)) for b in range(a + 1, len(have) + 1))

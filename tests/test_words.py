@@ -142,3 +142,33 @@ def test_many_open_tags_stay_fast():
     t0 = time.monotonic()
     assert words.typed_lines("<pasted_content>" * 20000) == []
     assert time.monotonic() - t0 < 2
+
+
+@pytest.mark.parametrize("block", ["<ide_opened_file>The user opened the file /w/app.py in the IDE. This may or may not be related.</ide_opened_file>",
+                                   "<ide_selection>The user selected the lines 1 to 2 from /w/app.py:\nsend it\n</ide_selection>"])
+def test_ide_notes_are_not_typed_text(block):
+    def entry(typed):
+        e = base_transcript()
+        e[-1]["message"]["content"] = [{"type": "text", "text": block}, {"type": "text", "text": typed}]
+        return lines(e)
+    assert otc.decide(confirm_input("send it"), entry("send it")) == (None, "ok")
+    assert otc.decide(confirm_input("send it"), entry("what is this file"))[0]
+
+
+@pytest.mark.parametrize("typed", ["send it, cancel", "cancel the send", "ส่ง ยกเลิก", "ยกเลิกส่ง", "send it 9,00"])
+def test_cancel_next_to_a_go_word_on_one_line(typed, monkeypatch):
+    monkeypatch.setenv("OWNER_CONFIRM_WORDS", "cancel, ยกเลิก")
+    assert otc.decide(confirm_input(typed), lines(base_transcript(typed)))[0]
+
+
+@pytest.mark.parametrize("bad", ["x{4294967295}", "(" * 3000 + ")" * 3000])
+def test_no_regex_value_opens_the_lock(bad, monkeypatch):
+    monkeypatch.setenv("OWNER_CONFIRM_REFUSAL_RE", bad)
+    assert otc.decide(confirm_input("yes wire it"), lines(base_transcript("hello there")))[0]
+
+
+def test_a_very_long_message_stays_fast():
+    import time
+    t0 = time.monotonic()
+    assert not words.whole_line("ok", "ok\n" * 3000)
+    assert time.monotonic() - t0 < 2

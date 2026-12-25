@@ -142,9 +142,9 @@ Notes:
   contained a word. Now the quote must be a whole line
   of the latest typed message, and every line of that message may hold only go words, numbers and fillers. "send it
   tomorrow", "send it" followed by "change the price", and "cancel it" are refused: the agent asks again. Put a go-ahead in a
-  message of its own; `OWNER_CONFIRM_WORDS` adds your own words. Text pasted without the app's paste marks looks typed, so
+  message of its own (even "thanks" on the next line is asked again); `OWNER_CONFIRM_WORDS` adds your own words. Text pasted without the app's paste marks looks typed, so
   a pasted line that is nothing but "send it" still counts. `word_list_check(words, also=())` accepts only its words plus
-  fillers ("please", "it", a number); a listed word that is itself a refusal ("hold") never matches. The hook now needs the
+  fillers ("please", "it", a number, but nothing that looks like a clock time, so "pay 12.50" is asked again); a listed word that is itself a refusal ("hold") never matches. The hook now needs the
   installed package: a copied single file refuses every confirmation. `OWNER_CONFIRM_RECENT` is gone.
 
 ## Send gate
