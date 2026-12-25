@@ -24,6 +24,8 @@ Environment:
                            (last part of an MCP name counts) is listed as a reference too
   COMPACT_CARRY_COUNT_RE   optional regex; Bash commands that match (heredocs excluded) are counted in the note
   COMPACT_CARRY_COUNT_LABEL  label of that count (default "matching commands run")
+  COMPACT_CARRY_PROMPT_CHARS  longest part of one human message that is kept (default 400). With a higher value the
+                           newest messages get the free room first; the note as a whole stays within MAX_CHARS
   COMPACT_CARRY_LOG        optional log file path (counts only, never prompt text)
 
 Fails open: any internal error means exit 0 with no output, so compaction is never blocked.
@@ -51,6 +53,27 @@ HASH_RE = re.compile(r"^\[[^\]\n]*?\b([0-9a-f]{7,12})\]|^([0-9a-f]{7,40})\s*$", 
 
 def carry_dir() -> str:
     return os.environ.get("COMPACT_CARRY_DIR") or os.path.expanduser("~/.claude/compact-carry")
+
+
+def prompt_chars() -> int:
+    try:
+        n = int(os.environ.get("COMPACT_CARRY_PROMPT_CHARS") or PROMPT_CHARS)
+    except ValueError:
+        return PROMPT_CHARS
+    return n if n > 0 else PROMPT_CHARS
+
+
+def _prompt_lines(prompts: list, room: int) -> list:
+    """Every message keeps its first PROMPT_CHARS; what is left of `room` goes to the newest ones, up to the option."""
+    limit = prompt_chars()
+    ps = [" ".join(p.split()) for p in prompts]
+    keep = [min(len(p), PROMPT_CHARS, limit) for p in ps]
+    spare = room - sum(k + len("\n  >  ...") for k in keep)
+    for i in range(len(ps) - 1, -1, -1):
+        extra = min(min(len(ps[i]), limit) - keep[i], max(spare, 0))
+        keep[i] += extra
+        spare -= extra
+    return ["  > " + (p[:k] + " ..." if len(p) > k else p) for p, k in zip(ps, keep)]
 
 
 def _log(msg: str) -> None:
@@ -195,9 +218,7 @@ def render(f: dict) -> str:
     shown = ps[-MAX_PROMPTS:]
     if shown:
         out.append("- human messages verbatim (last %d of %d, oldest first):" % (len(shown), len(ps)))
-        for p in shown:
-            p = " ".join(p.split())
-            out.append("  > " + (p[:PROMPT_CHARS] + " ..." if len(p) > PROMPT_CHARS else p))
+        out += _prompt_lines(shown, MAX_CHARS - len("\n".join(out)))
     s = "\n".join(out)
     if len(s) > MAX_CHARS:
         s = s[:MAX_CHARS] + "\n(cut at %d characters)" % MAX_CHARS

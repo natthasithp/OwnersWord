@@ -101,3 +101,32 @@ def test_prune(tmp_path, monkeypatch):
     (tmp_path / "new-session-1.md").write_text("y", encoding="utf-8")
     assert cc.prune() == 1
     assert sorted(os.listdir(tmp_path)) == ["new-session-1.md"]
+
+
+# ── COMPACT_CARRY_PROMPT_CHARS: a long brief keeps its limits ──
+def _facts(prompts):
+    return {"prompts": prompts, "files": [], "commits": [], "refs": []}
+
+
+def test_long_message_is_cut_at_400_by_default():
+    note = cc.render(_facts(["x" * 390 + " LIMIT-AT-THE-END " + "y" * 900]))
+    assert "x" * 390 in note and "LIMIT-AT-THE-END" not in note
+
+
+def test_prompt_chars_option_keeps_a_long_message(monkeypatch):
+    monkeypatch.setenv("COMPACT_CARRY_PROMPT_CHARS", "3000")
+    assert "LIMIT-AT-THE-END" in cc.render(_facts(["x" * 2500 + " LIMIT-AT-THE-END"]))
+
+
+def test_long_older_messages_never_push_out_the_newest(monkeypatch):
+    monkeypatch.setenv("COMPACT_CARRY_PROMPT_CHARS", "8000")
+    note = cc.render(_facts(["old%d " % i + "x" * 7000 for i in range(14)] + ["NEWEST " + "z" * 2000 + " END"]))
+    assert " END" in note and len(note) <= cc.MAX_CHARS
+    assert all("old%d " % i in note for i in range(14))
+
+
+@pytest.mark.parametrize("bad", ["", "abc", "-5", "0"])
+def test_bad_prompt_chars_falls_back_to_400(monkeypatch, bad):
+    monkeypatch.setenv("COMPACT_CARRY_PROMPT_CHARS", bad)
+    note = cc.render(_facts(["x" * 1000]))
+    assert "x" * 400 + " ..." in note and "x" * 401 not in note
