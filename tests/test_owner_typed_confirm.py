@@ -116,8 +116,7 @@ def test_draft_call_and_uncovered_tool_pass():
     assert otc.decide({"tool_name": "Bash", "tool_input": {"draft_id": 42}}, [])[1] == "tool not covered"
 
 
-def test_only_recent_human_messages_count(monkeypatch):
-    monkeypatch.setenv("OWNER_CONFIRM_RECENT", "1")
+def test_only_recent_human_messages_count():
     entries = base_transcript()
     entries.append(human("2026-01-01T10:05:00Z", "actually wait"))
     assert otc.decide(confirm_input(), lines(entries))[1] == "not_in_owner_message"

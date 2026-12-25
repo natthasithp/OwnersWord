@@ -7,4 +7,4 @@ Modules:
     ownersword.hooks.*     Claude Code guard hooks, run as `python3 -m ownersword.hooks.<name>`
 """
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"

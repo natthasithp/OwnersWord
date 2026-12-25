@@ -30,6 +30,8 @@ import time
 from contextlib import contextmanager
 from typing import Any, Callable
 
+from . import words as _words
+
 SCHEMA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "schema.sql")
 GATE_KEYS = ("draft_id", "owner_confirm")
 
@@ -47,15 +49,15 @@ def args_hash(args: dict) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
-def word_list_check(words) -> ConfirmCheck:
-    """A confirm_check that accepts owner_confirm only when it contains one of `words` (case-insensitive)."""
-    wanted = [w.casefold() for w in words if w]
+def word_list_check(words, also=()) -> ConfirmCheck:
+    """A confirm_check that accepts owner_confirm only when it is one of `words` plus fillers ("please", "it", "now", a number)
+    and nothing else. `also` = further text you allow next to them. "send me the picture" and "don't send" are refused."""
+    wanted, extra = [w for w in words if w], tuple(also)
 
     def check(owner_confirm: str):
-        text = (owner_confirm or "").casefold()
-        if any(w in text for w in wanted):
+        if _words.only_words(owner_confirm, wanted, extra):
             return True
-        return False, "owner_confirm contains none of the accepted words"
+        return False, "owner_confirm is not just one of the accepted words"
     return check
 
 

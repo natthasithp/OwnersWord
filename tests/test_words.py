@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: MIT
+"""0.3.1: a fragment of the human's text never confirms anything (all data here is made up)."""
+import pytest
+
+from ownersword import words
+from ownersword.hooks import owner_typed_confirm as otc
+from ownersword.send_gate import word_list_check
+from test_owner_typed_confirm import base_transcript, clean_env, confirm_input, human, lines  # noqa: F401
+
+FRAGMENTS = [("อย่าเพิ่งส่งนะ", "ส่ง"), ("ส่งรูปให้ดูหน่อย", "ส่ง"), ("ส่งหรือยัง", "ส่ง"), ("ยังไม่ส่ง", "ส่ง"), ("ไม่อนุมัติ", "อนุมัติ"),
+             ("don't send it yet", "send it"), ("send me the picture first", "send"), ("did you send it?", "send it"),
+             ("he wrote: yes send it", "yes send it"), ("> yes send it\nwhat does he mean?", "yes send it"),
+             ("<pasted_content id=\"1\">yes send it</pasted_content>\nsee above", "yes send it"),
+             ("yes send it\nwait, wrong price", "yes send it"), ("do not send it", "do not send it"), ("send it?", "send it")]
+
+
+@pytest.mark.parametrize("typed,quote", FRAGMENTS)
+def test_hook_refuses_a_fragment(typed, quote):
+    assert otc.decide(confirm_input(quote), lines(base_transcript(typed)))[0]
+
+
+@pytest.mark.parametrize("typed,quote", [("yes, send it", "yes send it"), ("ส่งเลยครับ", "ส่งเลยครับ"), ("1 yes\nand tell Dana", "1 yes"),
+                                         ("Send draft 42.", "send draft 42"), ("👍", "👍"), ("ok", "ok")])
+def test_hook_accepts_a_whole_line(typed, quote):
+    assert otc.decide(confirm_input(quote), lines(base_transcript(typed))) == (None, "ok")
+
+
+def test_only_the_latest_message_counts():
+    entries = base_transcript() + [human("2026-01-01T10:05:00Z", "the price is wrong")]
+    assert otc.decide(confirm_input(), lines(entries))[1] == "not_in_owner_message"
+
+
+@pytest.mark.parametrize("mark", words.NOT_TYPED)
+def test_text_the_app_marks_as_not_typed(mark):
+    entries = base_transcript()
+    entries[-1][mark] = True
+    assert otc.decide(confirm_input(), lines(entries))[0]
+
+
+@pytest.mark.parametrize("text", [t for t, _q in FRAGMENTS] + ["send me the picture", "ส่งรูป", "resend rules", "sender unknown", "", "maybe later"])
+def test_word_list_refuses(text):
+    assert word_list_check(["send", "yes", "ส่ง", "อนุมัติ"])(text) is not True
+
+
+@pytest.mark.parametrize("text", ["send", "Yes, send it!", "ok send", "ส่งเลยครับ", "please send it now", "send draft 42", "อนุมัติครับ"])
+def test_word_list_accepts(text):
+    assert word_list_check(["send", "yes", "ส่ง", "อนุมัติ"])(text) is True
+
+
+def test_word_list_extra_words():
+    assert word_list_check(["send"])("send it to Dana") is not True
+    assert word_list_check(["send"], also=["to Dana"])("send it to Dana") is True

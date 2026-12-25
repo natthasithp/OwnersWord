@@ -12,7 +12,7 @@ standard library only (pytest for the tests). MIT licensed.
 | `ownersword.hooks.compact_carry` | PreCompact saves the human's messages, edited files and commits straight from the transcript; SessionStart(compact) injects them back | context compaction losing the human's exact words and what was already done |
 | `ownersword.hooks.db_schema_hint` | PostToolUse(Bash): after a psql "column / relation does not exist" error, attaches the real column names or close table names | rounds of guessing column names, sometimes wrong again |
 | `ownersword.hooks.memory_index_guard` | PreToolUse(Write/Edit): keeps the auto-memory index (`MEMORY.md`) short enough to load, optionally requires frontmatter in new notes | the newest memory lines silently falling past the load limit |
-| `ownersword.hooks.owner_typed_confirm` | PreToolUse(MCP): a confirming call's `owner_confirm` must be text the human typed, after the draft was shown | the model, or an injected email, writing its own "yes, send it" |
+| `ownersword.hooks.owner_typed_confirm` | PreToolUse(MCP): a confirming call's `owner_confirm` must be a whole line of the human's latest typed message, with no refusal or question in it, after the draft was shown | the model, or an injected email, writing its own "yes, send it" |
 | `ownersword.hooks.context_handoff` | UserPromptSubmit: reads the context size from the transcript; past a threshold it tells the agent to write a hand-off note and suggest a fresh session (optionally writes the note skeleton) | a long session silently degrading, or being compacted mid-task with nothing written down for the next one |
 | `ownersword.hooks.tool_first` | PreToolUse(Bash/Write): your own route file maps a job (regex) to the installed tool that already does it; an ad-hoc script for that job is denied unless it states why the tool fails | an agent rewriting in fifty lines of code what an installed tool does properly, and getting it subtly wrong |
 | `ownersword.hooks.done_needs_proof` | Stop: blocks the stop once when the final message claims "done / fixed / tests pass" after code changed in that turn but nothing was run to check it | "it should work now" reported as done, with no test, build or request ever run |
@@ -84,7 +84,7 @@ pure function (`check`, `decide`, `build_hint`, `facts`) so it can be tested wit
 | compact_carry | `COMPACT_CARRY_DIR` (`~/.claude/compact-carry`) · `COMPACT_CARRY_KEEP_DAYS` (14) · `COMPACT_CARRY_REF_RE` optional regex of references worth carrying (ticket keys, for example) · `COMPACT_CARRY_REF_TOOLS` (off) `tool:argument` list, e.g. `get_task:task_id` · `COMPACT_CARRY_COUNT_RE` + `COMPACT_CARRY_COUNT_LABEL` (off) count matching commands · `COMPACT_CARRY_LOG` |
 | db_schema_hint | `DB_SCHEMA_HINT_TIMEOUT` (6 s) · `DB_SCHEMA_HINT_CONTAINER` / `_USER` / `_DBNAME` (off) used when the command does not say · `DB_SCHEMA_HINT_CATALOG_USER` (off) role that reads the catalogue · `DB_SCHEMA_HINT_ALL_DBS` (`0`) look in the other databases too · `DB_SCHEMA_HINT_NOT_FOUND` extra sentence · `DB_SCHEMA_HINT_LOG` |
 | memory_index_guard | `MEMIDX_INDEX_NAME` (`MEMORY.md`) · `MEMIDX_PARENT_DIR` (`memory`) · `MEMIDX_LINE_MAX` (180) · `MEMIDX_BYTES_MAX` (23000) · `MEMIDX_LINES_MAX` (190) · `MEMIDX_NOTES_DIR` + `MEMIDX_REQUIRE_KEY` + `MEMIDX_REQUIRE_VALUES` (off) · `MEMIDX_REQUIRE_HINT` · `MEMIDX_DENY_LINK_RE` + `MEMIDX_DENY_LINK_HINT` (off) links that belong elsewhere · `MEMIDX_LOG` |
-| owner_typed_confirm | `OWNER_CONFIRM_TOOL_RE` (`^mcp__.+__.+$`) · `OWNER_CONFIRM_RECENT` (3) · `OWNER_CONFIRM_WRAPPER` (off) · `OWNER_CONFIRM_MIN_CHARS` (2) · `OWNER_CONFIRM_LOG` |
+| owner_typed_confirm | `OWNER_CONFIRM_TOOL_RE` (`^mcp__.+__.+$`) · `OWNER_CONFIRM_REFUSAL_RE` (English + Thai) · `OWNER_CONFIRM_WRAPPER` (off) · `OWNER_CONFIRM_MIN_CHARS` (2) · `OWNER_CONFIRM_LOG` |
 | context_handoff | `CONTEXT_HANDOFF_AT` (150000 tokens) · `CONTEXT_HANDOFF_NOTE_DIR` (off: no note file) · `CONTEXT_HANDOFF_ADVICE` (built-in text; `{tokens}`, `{tokens_k}` and `{note}` are filled in) · `CONTEXT_HANDOFF_REPEAT` + `CONTEXT_HANDOFF_STATE_DIR` (off: every prompt) advise once, then only after this many more tokens · `CONTEXT_HANDOFF_LOG` |
 | tool_first | `TOOL_FIRST_RULES` (off: nothing is denied) path to the route file · `TOOL_FIRST_MARKER` (`tool-first:`) · `TOOL_FIRST_WRITE_EXT` (`.py,.sh,.js,.ts,.rb,.pl`) · `TOOL_FIRST_LOG` |
 | done_needs_proof | `DONE_PROOF_CLAIM_RE` · `DONE_PROOF_CHECK_RE` (built-in regexes; an invalid one falls back to the default) · `DONE_PROOF_CHECK_TOOLS` (off) comma list of tool names that count as a check · `DONE_PROOF_REQUIRE_CHANGE` (`1`: only judge turns that edited files) · `DONE_PROOF_LOG` |
@@ -137,6 +137,10 @@ Notes:
   whose old text already held the match passes, so existing code can still be cleaned up.
 - **owner_typed_confirm** is a second lock behind a send gate, not a replacement: a missing transcript
   fails open. Tool results never count as human text, even when they contain the confirm word.
+  **Changed in 0.3.1 (security fix, upgrade):** up to 0.3.0 a fragment was enough, so "send" quoted out of
+  "don't send it yet" or "did you send it?" confirmed a draft, and `word_list_check` accepted any text that
+  contained a word. Now the quote must be a whole line of the latest typed message, and `word_list_check(words, also=())`
+  accepts only its words plus fillers ("please", "it", a number). `OWNER_CONFIRM_RECENT` is gone.
 
 ## Send gate
 
