@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: MIT
 """0.3.1: a fragment of the human's text never confirms anything (all data here is made up)."""
+import json
+
 import pytest
 
 from ownersword import words
@@ -19,7 +21,7 @@ def test_hook_refuses_a_fragment(typed, quote):
     assert otc.decide(confirm_input(quote), lines(base_transcript(typed)))[0]
 
 
-@pytest.mark.parametrize("typed,quote", [("yes, send it", "yes send it"), ("ส่งเลยครับ", "ส่งเลยครับ"), ("1 yes\nand tell Dana", "1 yes"),
+@pytest.mark.parametrize("typed,quote", [("yes, send it", "yes send it"), ("ส่งเลยครับ", "ส่งเลยครับ"), ("1 yes\nplease", "1 yes"),
                                          ("Send draft 42.", "send draft 42"), ("👍", "👍"), ("ok", "ok")])
 def test_hook_accepts_a_whole_line(typed, quote):
     assert otc.decide(confirm_input(quote), lines(base_transcript(typed))) == (None, "ok")
@@ -64,7 +66,7 @@ def test_hook_refuses_any_word_it_does_not_know(typed):
 
 
 @pytest.mark.parametrize("typed", ["send it", "Go ahead", "approved", "confirm", "sign it", "pay it now", "ส่งได้เลย", "อนุมัติครับ", "เซ็นเลย", "ok, send 3", "👍",
-                                   "send it\nand write to Dana about the box"])
+                                   "send it\nplease now"])
 def test_hook_accepts_plain_orders(typed):
     assert otc.decide(confirm_input(typed.splitlines()[0]), lines(base_transcript(typed))) == (None, "ok")
 
@@ -83,3 +85,60 @@ def test_cancel_never_confirms_unless_you_add_it(typed, monkeypatch):
     assert otc.decide(confirm_input(typed), lines(base_transcript(typed)))[1] == "not_in_owner_message"
     monkeypatch.setenv("OWNER_CONFIRM_WORDS", "cancel, ยกเลิก")
     assert otc.decide(confirm_input(typed), lines(base_transcript(typed))) == (None, "ok")
+
+
+OTHER_LINE = ["send it\n" + x for x in ("tomorrow", "after lunch", "once he pays", "next week", "nevermind", "nvm", "scratch that", "forget it",
+              "abort", "please cancel it", "ok cancel", "nope", "dont", "\u274c", "change the price to 500", "and write to Dana about the box")]
+OTHER_LINE += ["after lunch\nsend it", "dont\nsend it", "From the customer:\nHello,\nsend it\nthanks", "send it 9.00", "send it at 17:30"]
+OTHER_LINE_TH = ["ส่ง\n" + x for x in ("พรุ่งนี้", "ขอยกเลิก", "พักไว้ก่อน", "เปลี่ยนใจแล้ว", "แก้ราคาด้วย")] + ["ส่ง 9.00"]
+
+
+@pytest.mark.parametrize("typed", OTHER_LINE + OTHER_LINE_TH)
+def test_every_typed_line_must_be_a_go_ahead(typed):
+    for quote in {typed, *typed.splitlines()}:
+        assert otc.decide(confirm_input(quote), lines(base_transcript(typed)))[0], quote
+
+
+def test_send_and_cancel_in_one_message_is_refused_even_with_cancel_added(monkeypatch):
+    monkeypatch.setenv("OWNER_CONFIRM_WORDS", "cancel")
+    assert otc.decide(confirm_input("send it"), lines(base_transcript("send it\ncancel")))[0]
+    assert otc.decide(confirm_input("cancel"), lines(base_transcript("send it\ncancel")))[0]
+
+
+@pytest.mark.parametrize("bad", ["(", "[a-", "*", "(?P<x"])
+def test_a_broken_refusal_regex_keeps_the_default(bad, monkeypatch):
+    monkeypatch.setenv("OWNER_CONFIRM_REFUSAL_RE", bad)
+    assert otc.decide(confirm_input("send it"), lines(base_transcript("don't send it yet")))[0]
+    assert otc.decide(confirm_input("send it"), lines(base_transcript("send it"))) == (None, "ok")
+
+
+@pytest.mark.parametrize("quote", ["ok.", "ok ok", "send it", "ส่ง"])
+def test_min_chars_counts_text_with_spaces_and_marks(quote, monkeypatch):
+    monkeypatch.setenv("OWNER_CONFIRM_MIN_CHARS", "10")
+    assert otc.decide(confirm_input(quote), lines(base_transcript(quote)))[1] == "owner_confirm_missing"
+
+
+@pytest.mark.parametrize("emoji", ["\U0001F44D\U0001F3FB", "\U0001F44D\uFE0F"])
+def test_thumbs_up_variants(emoji):
+    assert otc.decide(confirm_input(emoji), lines(base_transcript(emoji))) == (None, "ok")
+
+
+@pytest.mark.parametrize("how", ["copy", "symlink"])
+def test_hook_file_outside_the_package_never_opens_the_lock(how, tmp_path):
+    import os, shutil, subprocess, sys
+    src, dst = os.path.abspath(otc.__file__), str(tmp_path / "a" / "b" / "hook.py")
+    os.makedirs(os.path.dirname(dst))
+    (shutil.copy if how == "copy" else os.symlink)(src, dst)
+    t = tmp_path / "t.jsonl"
+    t.write_text("\n".join(lines(base_transcript("don't send it yet"))))
+    inp = {**confirm_input("send it"), "transcript_path": str(t)}
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    r = subprocess.run([sys.executable, "-I", dst], input=json.dumps(inp), capture_output=True, text=True, env=env)
+    assert r.returncode == 0 and '"deny"' in r.stdout, r.stderr
+
+
+def test_many_open_tags_stay_fast():
+    import time
+    t0 = time.monotonic()
+    assert words.typed_lines("<pasted_content>" * 20000) == []
+    assert time.monotonic() - t0 < 2

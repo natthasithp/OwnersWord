@@ -84,7 +84,7 @@ pure function (`check`, `decide`, `build_hint`, `facts`) so it can be tested wit
 | compact_carry | `COMPACT_CARRY_DIR` (`~/.claude/compact-carry`) · `COMPACT_CARRY_KEEP_DAYS` (14) · `COMPACT_CARRY_REF_RE` optional regex of references worth carrying (ticket keys, for example) · `COMPACT_CARRY_REF_TOOLS` (off) `tool:argument` list, e.g. `get_task:task_id` · `COMPACT_CARRY_COUNT_RE` + `COMPACT_CARRY_COUNT_LABEL` (off) count matching commands · `COMPACT_CARRY_PROMPT_CHARS` (400) longest part of one message that is kept · `COMPACT_CARRY_LOG` |
 | db_schema_hint | `DB_SCHEMA_HINT_TIMEOUT` (6 s) · `DB_SCHEMA_HINT_CONTAINER` / `_USER` / `_DBNAME` (off) used when the command does not say · `DB_SCHEMA_HINT_CATALOG_USER` (off) role that reads the catalogue · `DB_SCHEMA_HINT_ALL_DBS` (`0`) look in the other databases too · `DB_SCHEMA_HINT_NOT_FOUND` extra sentence · `DB_SCHEMA_HINT_LOG` |
 | memory_index_guard | `MEMIDX_INDEX_NAME` (`MEMORY.md`) · `MEMIDX_PARENT_DIR` (`memory`) · `MEMIDX_LINE_MAX` (180) · `MEMIDX_BYTES_MAX` (23000) · `MEMIDX_LINES_MAX` (190) · `MEMIDX_NOTES_DIR` + `MEMIDX_REQUIRE_KEY` + `MEMIDX_REQUIRE_VALUES` (off) · `MEMIDX_REQUIRE_HINT` · `MEMIDX_DENY_LINK_RE` + `MEMIDX_DENY_LINK_HINT` (off) links that belong elsewhere · `MEMIDX_LOG` |
-| owner_typed_confirm | `OWNER_CONFIRM_TOOL_RE` (`^mcp__.+__.+$`) · `OWNER_CONFIRM_WORDS` (extra go words, none) · `OWNER_CONFIRM_REFUSAL_RE` (English + Thai) · `OWNER_CONFIRM_WRAPPER` (off) · `OWNER_CONFIRM_MIN_CHARS` (2) · `OWNER_CONFIRM_LOG` |
+| owner_typed_confirm | `OWNER_CONFIRM_TOOL_RE` (`^mcp__.+__.+$`) · `OWNER_CONFIRM_WORDS` (extra go words, none) · `OWNER_CONFIRM_REFUSAL_RE` (none) your own refusal words, added to the built-in English and Thai list · `OWNER_CONFIRM_WRAPPER` (off) · `OWNER_CONFIRM_MIN_CHARS` (2) · `OWNER_CONFIRM_LOG` |
 | context_handoff | `CONTEXT_HANDOFF_AT` (150000 tokens) · `CONTEXT_HANDOFF_NOTE_DIR` (off: no note file) · `CONTEXT_HANDOFF_ADVICE` (built-in text; `{tokens}`, `{tokens_k}` and `{note}` are filled in) · `CONTEXT_HANDOFF_REPEAT` + `CONTEXT_HANDOFF_STATE_DIR` (off: every prompt) advise once, then only after this many more tokens · `CONTEXT_HANDOFF_LOG` |
 | tool_first | `TOOL_FIRST_RULES` (off: nothing is denied) path to the route file · `TOOL_FIRST_MARKER` (`tool-first:`) · `TOOL_FIRST_WRITE_EXT` (`.py,.sh,.js,.ts,.rb,.pl`) · `TOOL_FIRST_LOG` |
 | done_needs_proof | `DONE_PROOF_CLAIM_RE` · `DONE_PROOF_CHECK_RE` (built-in regexes; an invalid one falls back to the default) · `DONE_PROOF_CHECK_TOOLS` (off) comma list of tool names that count as a check · `DONE_PROOF_REQUIRE_CHANGE` (`1`: only judge turns that edited files) · `DONE_PROOF_LOG` |
@@ -139,9 +139,13 @@ Notes:
   fails open. Tool results never count as human text, even when they contain the confirm word.
   **Changed in 0.3.1 (security fix, upgrade):** up to 0.3.0 a fragment was enough, so "send" quoted out of
   "don't send it yet" or "did you send it?" confirmed a draft, and `word_list_check` accepted any text that
-  contained a word. Now the quote must be a whole line of the latest typed message
-  that holds only go words, numbers and fillers ("send it tomorrow" is refused; so is "cancel it", because the hook cannot know what the draft does; `OWNER_CONFIRM_WORDS` adds yours), and `word_list_check(words, also=())`
-  accepts only its words plus fillers ("please", "it", a number). `OWNER_CONFIRM_RECENT` is gone.
+  contained a word. Now the quote must be a whole line
+  of the latest typed message, and every line of that message may hold only go words, numbers and fillers. "send it
+  tomorrow", "send it" followed by "change the price", and "cancel it" are refused: the agent asks again. Put a go-ahead in a
+  message of its own; `OWNER_CONFIRM_WORDS` adds your own words. Text pasted without the app's paste marks looks typed, so
+  a pasted line that is nothing but "send it" still counts. `word_list_check(words, also=())` accepts only its words plus
+  fillers ("please", "it", a number); a listed word that is itself a refusal ("hold") never matches. The hook now needs the
+  installed package: a copied single file refuses every confirmation. `OWNER_CONFIRM_RECENT` is gone.
 
 ## Send gate
 
