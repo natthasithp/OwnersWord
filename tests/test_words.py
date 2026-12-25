@@ -64,7 +64,7 @@ def test_hook_refuses_any_word_it_does_not_know(typed):
 
 
 @pytest.mark.parametrize("typed", ["send it", "Go ahead", "approved", "confirm", "sign it", "pay it now", "ส่งได้เลย", "อนุมัติครับ", "เซ็นเลย", "ok, send 3", "👍",
-                                   "cancel it", "ยกเลิก", "send it\nand write to Dana about the box"])
+                                   "send it\nand write to Dana about the box"])
 def test_hook_accepts_plain_orders(typed):
     assert otc.decide(confirm_input(typed.splitlines()[0]), lines(base_transcript(typed))) == (None, "ok")
 
@@ -75,3 +75,11 @@ def test_hook_extra_words(monkeypatch):
     monkeypatch.setenv("OWNER_CONFIRM_WORDS", "to Dana, ship")
     assert otc.decide(confirm_input("send it to Dana"), entries) == (None, "ok")
     assert otc.decide(confirm_input("to Dana"), lines(base_transcript("to Dana")))[0] is None      # an extra word is a go word of yours
+
+
+@pytest.mark.parametrize("typed", ["cancel it", "cancel", "ยกเลิก", "ยกเลิกเลยครับ"])
+def test_cancel_never_confirms_unless_you_add_it(typed, monkeypatch):
+    """the hook cannot know that the draft is a cancellation, so "cancel it" under a draft to send must not send it"""
+    assert otc.decide(confirm_input(typed), lines(base_transcript(typed)))[1] == "not_in_owner_message"
+    monkeypatch.setenv("OWNER_CONFIRM_WORDS", "cancel, ยกเลิก")
+    assert otc.decide(confirm_input(typed), lines(base_transcript(typed))) == (None, "ok")

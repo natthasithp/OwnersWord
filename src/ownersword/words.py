@@ -19,8 +19,8 @@ REFUSAL = (r"\?|？|\b(?:no(?!\.?\s*\d)|not|never|cannot|stop|wait|hold|later|un
 FILLERS = ("it", "this", "that", "them", "now", "please", "ok", "okay", "yes", "go", "ahead", "draft", "the", "all", "both",
            "ครับผม", "ครับ", "ค่ะ", "คะ", "นะ", "เลย", "ได้")
 
-GO_WORDS = ("send", "approve", "approved", "confirm", "confirmed", "sign", "pay", "ok", "okay", "yes", "go ahead", "do it", "cancel", "👍",
-            "ส่ง", "อนุมัติ", "ยืนยัน", "เซ็น", "จ่าย", "โอเค", "ตกลง", "ยกเลิก")
+GO_WORDS = ("send", "approve", "approved", "confirm", "confirmed", "sign", "pay", "ok", "okay", "yes", "go ahead", "do it", "👍",
+            "ส่ง", "อนุมัติ", "ยืนยัน", "เซ็น", "จ่าย", "โอเค", "ตกลง")   # no "cancel": under a draft to send it means stop; add it with OWNER_CONFIRM_WORDS
 # another line of the same message that takes the order back, or a line before it that says whose words follow
 TAKES_BACK = r"^(?:cancel|actually|ยกเลิก)|\brather\b|ผิด|ล้อเล่น|เอ๊ะ|^รอ"
 SAID = r":$|\b(?:said|says|wrote|writes|told|replied)\b|ว่า$|(?:พิมพ์|ตอบ|บอก|เขียน|แจ้ง)มา"

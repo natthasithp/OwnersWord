@@ -140,7 +140,7 @@ Notes:
   **Changed in 0.3.1 (security fix, upgrade):** up to 0.3.0 a fragment was enough, so "send" quoted out of
   "don't send it yet" or "did you send it?" confirmed a draft, and `word_list_check` accepted any text that
   contained a word. Now the quote must be a whole line of the latest typed message
-  that holds only go words, numbers and fillers ("send it tomorrow" is refused; `OWNER_CONFIRM_WORDS` adds yours), and `word_list_check(words, also=())`
+  that holds only go words, numbers and fillers ("send it tomorrow" is refused; so is "cancel it", because the hook cannot know what the draft does; `OWNER_CONFIRM_WORDS` adds yours), and `word_list_check(words, also=())`
   accepts only its words plus fillers ("please", "it", a number). `OWNER_CONFIRM_RECENT` is gone.
 
 ## Send gate
