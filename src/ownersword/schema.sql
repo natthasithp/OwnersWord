@@ -19,7 +19,8 @@ CREATE TABLE IF NOT EXISTS audit (
     draft_id  INTEGER,
     ts        REAL    NOT NULL,
     event     TEXT    NOT NULL,
-    detail    TEXT    NOT NULL DEFAULT ''
+    detail    TEXT    NOT NULL DEFAULT '',
+    hash      TEXT                               -- over this row and the hash of the row before (chain.py)
 );
 
 CREATE INDEX IF NOT EXISTS audit_draft ON audit (draft_id);

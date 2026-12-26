@@ -17,7 +17,8 @@ standard library only (pytest for the tests). MIT licensed.
 | `ownersword.hooks.tool_first` | PreToolUse(Bash/Write): your own route file maps a job (regex) to the installed tool that already does it; an ad-hoc script for that job is denied unless it states why the tool fails | an agent rewriting in fifty lines of code what an installed tool does properly, and getting it subtly wrong |
 | `ownersword.hooks.done_needs_proof` | Stop: blocks the stop once when the final message claims "done / fixed / tests pass" after code changed in that turn but nothing was run to check it | "it should work now" reported as done, with no test, build or request ever run |
 | `ownersword.hooks.dead_dependency_guard` | PreToolUse(Bash/Write/Edit): a list of retired hosts, imports and commands; new code or commands that bring one back are denied with what to use instead | a retired service, library or CLI quietly coming back because an old example or memory still mentions it |
-| `ownersword.send_gate` | two-call draft / confirm gate with an atomic claim and an audit table (SQLite) | a send / pay / delete tool acting on the first call, or twice |
+| `ownersword.send_gate` | two-call draft / confirm gate with an atomic claim and a hash-chained audit log (SQLite) | a send / pay / delete tool acting on the first call, or twice |
+| `ownersword.chain` | verifies that audit log: names the first row that was changed, removed, added or moved; `row_hash` and `check` do the same for a log in your own database | an old approval quietly rewritten, by the agent or anybody else |
 | `ownersword.bridge` | an event-driven agent's reads run live, writes are recorded as `PENDING-n`, the whole job is approved once and replayed through the send gate | an unattended agent acting on a misread message, or the human drowning in one prompt per call |
 | `ownersword.trust` | one kind of action may go alone after the person passed it N times in a row; one correction closes it, a share still goes to the person, any doubt asks | a gate that asks about everything until nobody reads it, or an "always allow" switch that never closes again |
 
@@ -166,9 +167,68 @@ send_email(to="buyer@example.org", subject="Quote", body="...",
 ```
 
 Call 2 is refused with a code when the draft is unknown, belongs to another tool, was already used or
-failed, is older than the TTL, when the arguments changed, `owner_confirm` is empty, the confirm came too
+failed, is older than the TTL, is not the one that was logged, when the arguments changed, `owner_confirm` is empty, the confirm came too
 fast after the draft (the draft stays valid), or `confirm_check` says no. Exactly one caller can claim a
 draft (`UPDATE ... WHERE state = 'draft'`). Every event goes to the `audit` table. Schema: `schema.sql`.
+
+## The approval log: what it proves, and what it does not
+
+**The limit first.** Each row of the `audit` table carries a hash over its content and the row before it. That finds an
+edit. It does not stop somebody who can rewrite the **whole** table: they can compute every hash again, and it fits. And
+when the **newest** rows are cut off, together with SQLite's own row counter, the shorter log fits too. Both show only
+against a copy of a hash kept **somewhere else**, where whoever can write the log cannot write. That copy is the *anchor*.
+Without one, a log that fits means "nobody edited it carelessly", not "nobody edited it".
+
+```bash
+python3 -m ownersword.chain verify outbound.db                        # exit 0 fits, 1 does not, 2 could not check
+python3 -m ownersword.chain verify outbound.db --anchor anchors.txt   # also against the anchor
+python3 -m ownersword.chain last outbound.db                          # "ID HASH" of the newest row, to keep elsewhere
+```
+
+```python
+gate = SendGate("outbound.db", anchor="/mnt/other-machine/anchors.txt")   # optional: one line is added per event
+gate = SendGate("outbound.db", anchor=lambda row_id, mark: post(row_id, mark))   # or your own function
+
+report = gate.verify_log()          # or ownersword.chain.verify("outbound.db", anchors)
+if not report:
+    print(report.bad_id, report.reason)     # the first row that does not fit
+```
+
+An anchor file next to the database, writable by the same user, proves little. Put it on another machine, make it
+append-only (`chattr +a`), or mail yourself the `last` line now and then. Rows newer than the newest anchor are counted in the answer:
+if those were cut off, nothing would show it.
+
+What is found without an anchor, as long as the hashes were not computed again: a changed field, a deleted row, two rows swapped, a row
+added in the middle or without the log, the newest rows deleted (unless SQLite's counter was lowered too), and a draft that is
+not what the log says: its tool, caller, arguments, preview, times, state or confirming words. A draft you deleted yourself
+(`outbound_drafts`) is no error; its log rows stay.
+
+The gate also asks the log before it executes. A used draft whose state was set back is `draft_already_used`, and a draft
+that was edited after it was logged is `draft_not_as_logged`: make a new one.
+
+**When the log cannot be written** (disk full, database locked for more than 10 seconds):
+
+| When | What happens |
+|---|---|
+| recording the draft | there is no draft and nothing is executed: `log_failed` |
+| recording the approval | **nothing is executed**: `log_failed`, and the draft stays valid, so the same words confirm it again |
+| recording a refusal | it stays a refusal, with `log_error` in the answer |
+| recording the result, after the action ran | the answer is the real result, with `log_error`; the draft stays `sending` and can never run twice |
+| writing the anchor | the approval goes on, a warning is logged, and the next anchor covers the missed row |
+
+The approval and its log row are one transaction, so a crash leaves both or neither. A `claimed` row with no `sent` or `failed` after
+it means the program died while the action ran: look whether it happened before you draft it again. A log that is already
+damaged does not stop new drafts and approvals; run `verify` on a schedule and look at the exit code. Damage is never cleared: once you
+know what happened, move the database file aside (keep it) and start a new one. The one kind of damage that does stop approvals is a planted
+highest row number, because no further row can be written: `log_failed`, and the same way out.
+
+**Moving from 0.4.0 or older:** opening the database once with 0.5.0 adds the chain. No row is lost. Rows from before are marked
+`before-chain:` and counted apart: they are **not proven**, only unchanged since that moment. After them the upgrade adds one `kept_draft` row
+per existing draft (how it looked at that moment) and one `chain_started` row. Stop every program that
+still uses the older version first: a row it writes later has no hash and is reported, and a draft it makes cannot be approved.
+
+For a log in another database: `row_hash(before, row_id, fields)` when you add a row, reading the row before and adding the new one
+under one exclusive lock, and `check(rows, anchors)` to verify. Number the rows 1, 2, 3 ... without a gap: a gap is a missing row.
 
 ## Record and replay
 
@@ -255,8 +315,8 @@ the person's own decisions, with a never list and a share that keeps going to th
 [human-gate](https://pypi.org/project/human-gate/) is a separate project with a related goal. It is a
 standalone approval desk: the agent files a request, a person clicks Approve or Deny on a private local web
 page whose token the agent never sees, unanswered requests are denied on timeout, and the audit log is
-hash-chained. If you want an out-of-band button and a tamper-evident log, use it; OwnersWord has neither (its
-audit is a plain SQLite table).
+hash-chained. If you want an out-of-band button, use it; OwnersWord has none. The idea of a hash-chained approval log
+comes from human-gate; since 0.5.0 the send gate has one too (own code, see "The approval log" above for its limits).
 
 OwnersWord takes a different route and covers more ground:
 
