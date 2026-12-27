@@ -3,8 +3,8 @@
 **One gate for AI agents: the owner sees the exact draft and orders once, in their own typed words. Everything else the
 agent decides and does by itself.**
 
-This is the code a one-person company run by AI agents uses every day, not a separate edition for the public: the live system
-imports the same files. Your words, tool names and number formats are settings. Python 3.10+, standard library only, MIT licensed.
+Built for a one-person company run with AI agents. It is shaped by how one owner really uses it every day; if you work the same
+way, it should fit you too. The owner's own live system imports this package, it is no separate edition for the public. Your words, tool names and number formats are settings. Python 3.10+, standard library only, MIT licensed.
 
 | Piece | What it does | Harm it prevents |
 |---|---|---|
