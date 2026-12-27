@@ -233,8 +233,9 @@ def read_transcript(path: str) -> list:
                 continue
             try:
                 rows.append(json.loads(ln))
-            except ValueError:
-                continue  # a torn last line while the session is still writing
+            except ValueError as e:                    # a torn last line while the session is still writing
+                _log("line skipped %s" % type(e).__name__)
+                continue
     return rows
 
 

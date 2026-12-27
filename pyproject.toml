@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ownersword"
-version = "0.6.1"
+version = "0.7.0"
 description = "One gate for AI agents: the owner sees the exact draft and orders once, in their own typed words."
 readme = "README.md"
 requires-python = ">=3.10"

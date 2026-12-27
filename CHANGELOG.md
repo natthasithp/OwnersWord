@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.0
+
+The package is now the gate the author's own company runs, not a second one beside it. This breaks 0.6 on purpose.
+
+- New `ownersword.order`: the order rule, with your words, tool names and number formats as settings (`WORDS` lists them,
+  `examples/english_words.py` shows a set).
+- `ownersword.hooks.owner_typed_confirm` is now the reader of the transcript and `decide(..., attest_fn, tool_re)`. It has no
+  settings in the environment and is not started by itself; the README has the hook file.
+- Removed: `ownersword.send_gate`, `ownersword.bridge`, `ownersword.words`, `OWNER_CONFIRM_TOOL_RE`, `OWNER_CONFIRM_WORDS`. If you
+  use them, stay on 0.6.1.
+- `db_schema_hint` is unchanged; `compact_carry` logs a transcript line it cannot read.
+
 ## 0.6.1
 
 Security fix. The word must fit the action, in the hook and in the gate's default check:
