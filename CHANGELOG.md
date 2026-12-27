@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.1
+
+Security fix. The word must fit the action, in the hook and in the gate's default check:
+
+- "send" / "ส่ง" no longer confirms a payment, "sign" / "เซ็น" no longer an email, and "sign, send" no longer a cancellation. The kind
+  of action is read from the tool's name. The hook's answer is `word_does_not_fit`, the gate's `confirm_rejected`.
+- A tool whose name shows no kind, or two, and a recorded job (`ownersword.bridge`) take general words only: "yes", "approve",
+  "do it". Before, "send it" confirmed them.
+- An order that breaks off ("ok and", "ok และ") is refused, also by `word_list_check`.
+
+Words you added in `OWNER_CONFIRM_WORDS` or `word_list_check` count for every tool, as before. Nothing else changed.
+
 ## 0.6.0
 
 One gate and as little else as possible: the owner sees the exact draft and orders once; everything else the agent does itself.

@@ -6,7 +6,7 @@ import pytest
 
 from ownersword import words
 from ownersword.hooks import owner_typed_confirm as otc
-from ownersword.send_gate import word_list_check
+from ownersword.send_gate import SendGate, word_list_check
 from test_owner_typed_confirm import base_transcript, clean_env, confirm_input, human, lines  # noqa: F401
 
 FRAGMENTS = [("อย่าเพิ่งส่งนะ", "ส่ง"), ("ส่งรูปให้ดูหน่อย", "ส่ง"), ("ส่งหรือยัง", "ส่ง"), ("ยังไม่ส่ง", "ส่ง"), ("ไม่อนุมัติ", "อนุมัติ"),
@@ -65,7 +65,7 @@ def test_hook_refuses_any_word_it_does_not_know(typed):
         assert otc.decide(confirm_input(quote), lines(base_transcript(typed)))[0], quote
 
 
-@pytest.mark.parametrize("typed", ["send it", "Go ahead", "approved", "confirm", "sign it", "pay it now", "ส่งได้เลย", "อนุมัติครับ", "เซ็นเลย", "ok, send 42", "👍",
+@pytest.mark.parametrize("typed", ["send it", "Go ahead", "approved", "confirm", "ส่งได้เลย", "อนุมัติครับ", "ok, send 42", "👍",
                                    "send it\nplease now"])
 def test_hook_accepts_plain_orders(typed):
     assert otc.decide(confirm_input(typed.splitlines()[0]), lines(base_transcript(typed))) == (None, "ok")
@@ -153,3 +153,51 @@ def test_a_very_long_message_stays_fast():
     t0 = time.monotonic()
     assert not words.whole_line("ok", "ok\n" * 3000)
     assert time.monotonic() - t0 < 2
+
+
+# ---- 0.6.1: the word fits the action ----------------------------------------------------------------
+def order(tool, typed):
+    """the verdicts of the hook and of the gate's default check; they must agree"""
+    call = confirm_input(typed.splitlines()[0])
+    call["tool_name"] = "mcp__shop__" + tool
+    hook = otc.decide(call, lines(base_transcript(typed)))[1]
+    gate = SendGate(":memory:")._check(typed, 42, tool)[0]
+    assert (hook == "ok") == gate, (hook, gate)
+    return hook
+
+
+@pytest.mark.parametrize("tool,typed", [
+    ("record_payment", "ส่ง"), ("record_payment", "yes, send it"), ("send_chat", "เซ็น"), ("send_chat", "sign it"),
+    ("void_order", "เซ็น ส่ง"), ("void_order", "sign and send"), ("send_email", "pay it"), ("sign_contract", "ส่งเลย"),
+    ("send_payment", "send it"), ("cancel_payment", "pay it"), ("delete_message", "send"), ("create_order", "send it"),
+    ("approval_package", "send it"), ("payOut", "send"), ("send_email", "send 42 and pay 42")])
+def test_a_word_for_another_action_is_refused(tool, typed):
+    assert order(tool, typed) == "word_does_not_fit"
+
+
+@pytest.mark.parametrize("tool,typed", [
+    ("record_payment", "จ่ายเลยครับ"), ("record_payment", "pay 42"), ("payInvoice", "pay it now"), ("sign_contract", "เซ็นเลย"),
+    ("sign_contract", "sign it"), ("sendEmail", "send it"), ("reply_message", "ส่งครับ"), ("send_payment", "yes"), ("void_order", "approve"),
+    ("cancel_payment", "ยืนยัน"), ("create_order", "ok"), ("approval_package", "yes, do it")])
+def test_a_word_that_fits_and_general_words_pass(tool, typed):
+    assert order(tool, typed) == "ok"
+
+
+@pytest.mark.parametrize("typed", ["ok และ", "ok and", "send it and", "ส่ง และครับ", "yes, the", "และ"])
+def test_an_order_that_breaks_off_is_refused(typed):
+    assert order("send_chat", typed) == "not_in_owner_message"
+    assert word_list_check(["ok", "yes", "send", "ส่ง"])(typed) is not True
+
+
+def test_your_own_words_fit_every_tool(monkeypatch):
+    call = confirm_input("send off")
+    call["tool_name"] = "mcp__shop__create_order"
+    entries = lines(base_transcript("send off"))
+    assert otc.decide(call, entries)[0]
+    monkeypatch.setenv("OWNER_CONFIRM_WORDS", "send off")
+    assert otc.decide(call, entries) == (None, "ok")
+
+
+def test_a_wrapper_call_is_judged_by_the_inner_tool():
+    call = {"tool_name": "mcp__shop__send_any", "tool_input": {"name": "make_payment", "arguments": {"draft_id": 42, "owner_confirm": "send"}}}
+    assert otc.decide(call, lines(base_transcript("send")))[1] == "word_does_not_fit"

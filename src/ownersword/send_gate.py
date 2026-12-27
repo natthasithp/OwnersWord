@@ -77,7 +77,7 @@ class SendGate:
     def __init__(self, db_path: str, ttl_s: float = DAY, confirm_check: ConfirmCheck | None = None,
                  clock: Callable[[], float] = time.time):
         """confirm_check(owner_confirm) -> True, or (False, why). Default: a plain go-ahead (words.GO_WORDS) that names this
-        draft's number, or no number at all."""
+        draft's number, or no number at all, and whose word fits the tool ("send" is no order to pay: words.misfit)."""
         self.db_path = db_path
         self.ttl_s = ttl_s
         self.confirm_check = confirm_check
@@ -116,8 +116,11 @@ class SendGate:
                 "next": "Show the human the preview and its number (%d). To execute, call again with the same arguments plus "
                         "draft_id and owner_confirm (their own typed words)." % draft_id}
 
-    def _check(self, confirm: str, draft_id: int) -> tuple:
+    def _check(self, confirm: str, draft_id: int, tool: str) -> tuple:
         if self.confirm_check is None:
+            wrong = _words.misfit(confirm, tool)
+            if wrong:
+                return False, "'%s' does not fit the action of %s; a general word such as 'yes' or 'approve' does" % (wrong, tool)
             named = _words.numbers(confirm)
             ok = _words.only_words(confirm, _words.GO_WORDS) and (not named or str(draft_id) in named)
             return ok, "owner_confirm is not a plain go-ahead for draft %d" % draft_id
@@ -147,7 +150,7 @@ class SendGate:
             return _err("draft_args_changed", "arguments differ from draft %d; make a new draft" % draft_id)
         if not confirm:
             return _err("owner_confirm_missing", "owner_confirm = the human's own words approving the draft")
-        ok, why = self._check(confirm, draft_id)
+        ok, why = self._check(confirm, draft_id, tool)
         if not ok:
             return _err("confirm_rejected", str(why))
         with self._db() as db:

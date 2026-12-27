@@ -17,9 +17,15 @@ FILLERS = ("it", "this", "that", "them", "now", "please", "ok", "okay", "yes", "
 
 GO_WORDS = ("send", "approve", "approved", "confirm", "confirmed", "sign", "pay", "ok", "okay", "yes", "go ahead", "do it", "👍",
             "ส่ง", "อนุมัติ", "ยืนยัน", "เซ็น", "จ่าย", "โอเค", "ตกลง")   # no "cancel": under a draft to send it means stop; add it with OWNER_CONFIRM_WORDS
+# a word that names an action is an order for that kind of action only; every other go word ("yes", "approve") fits any draft
+ACTION_WORDS = {"send": ("send", "ส่ง"), "pay": ("pay", "จ่าย"), "sign": ("sign", "เซ็น")}
+# the kind is read from the words of the tool's name: record_payment -> pay, sendEmail -> send
+_TOOL_KIND = {"send": "send reply forward email emails mail mails message messages sms", "pay": "pay payment payments payout payouts",
+              "sign": "sign", "undo": "cancel void delete remove refund reject revoke stop"}     # "undo" has no word of its own
 _TAG_BLOCK = re.compile(r"<(pasted_content|system-reminder|ide_opened_file|ide_selection)\b[^>]*>.*?</\1\b[^>]*>", re.S | re.I)
 _TAG = re.compile(r"<\s*/?\s*(?:pasted_content|system-reminder|ide_opened_file|ide_selection|task-notification|cross-session[\w-]*|webhook[\w-]*)\b", re.I)
 CLOCK = re.compile(r"(?<![\d.,])\d{1,2}[.:,]\d{2}(?!\d)")       # "send it 17:30" is an order for later
+_UNFINISHED = re.compile(r"(?:\b(?:and|the)|และ)\s*(?:ครับผม|ครับ|ค่ะ|คะ|นะ|เลย)?$")      # "ok and": the rest is missing
 _SKIN = re.compile("[\ufe0e\ufe0f\U0001F3FB-\U0001F3FF]")         # emoji variants of the same sign
 
 
@@ -63,12 +69,26 @@ def only_words(text, words, also=()) -> bool:
     if CLOCK.search(str(text or "")):
         return False
     rest, found = flat(text), False
+    if _UNFINISHED.search(rest):
+        return False
     for w in sorted({flat(w) for w in words if flat(w)}, key=len, reverse=True):
         rest, n = re.subn(_whole(w), " ", rest)
         found = found or bool(n)
     for w in sorted({flat(w) for w in (*also, *FILLERS) if flat(w)}, key=len, reverse=True):
         rest = re.sub(_whole(w), " ", rest)
     return found and not re.sub(r"[\d#\s]+", "", rest)
+
+
+def misfit(text, tool, own=()) -> str:
+    """The first word of `text` that orders another kind of action than `tool` does ("send" for a payment), or "". A tool whose
+    name shows no kind, or two ("cancel_payment"), takes general go words only. `own` = words you added: they fit any tool."""
+    name = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", str(tool or "").split("__")[-1])
+    parts = set(re.split(r"[^a-z]+", name.casefold()))
+    kinds = [k for k, names in _TOOL_KIND.items() if parts & set(names.split())]
+    rest = "\n".join(flat(ln) for ln in typed_lines(text))
+    for w in sorted({flat(w) for w in own if flat(w)}, key=len, reverse=True):
+        rest = re.sub(_whole(w), " ", rest)
+    return next((w for kind, names in ACTION_WORDS.items() if kinds != [kind] for w in names if re.search(_whole(w), rest)), "")
 
 
 def _whole(w: str) -> str:

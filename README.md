@@ -56,8 +56,8 @@ send_email(to="buyer@example.org", subject="Quote", body="...",
 ```
 
 Changed text needs a new draft. Call 2 is refused with a code when the draft is unknown, belongs to another tool, was used
-or failed, is older than `ttl_s`, when an argument changed, or when `owner_confirm` is not a plain go-ahead. Your own
-words: `confirm_check=word_list_check(["ship"])`, or any function that returns `True` or `(False, "why")`.
+or failed, is older than `ttl_s`, when an argument changed, or when `owner_confirm` is not a plain go-ahead
+that fits the tool. Your own words: `confirm_check=word_list_check(["ship"])` (these fit every tool), or any function that returns `True` or `(False, "why")`.
 
 The row in `outbound_drafts` is the record: what, when, the words, how it ended. A row that stays `sending` means the program
 died, or could not save the result, while the action ran: look whether it happened before you draft it again.
@@ -71,6 +71,14 @@ database file where it cannot write: a gate does not stop somebody who can walk 
 - It is the human's **latest typed message**, and every line of it holds only go words ("send", "approve", "yes", "ส่ง" ...),
   numbers and fillers. "send it tomorrow", "don't send it" and "did you send it?" are not orders. Tool results, pasted
   blocks, quoted lines and subagents never count.
+- **The word fits the action.** "send" / "ส่ง" confirms only a tool that sends, "pay" / "จ่าย" only one that pays, "sign" / "เซ็น"
+  only one that signs. The kind is read from words in the tool's name (`send_email`, `record_payment`, `sign_contract`). A tool
+  whose name shows no kind, or two (`cancel_payment`), takes general words only. One message orders one kind of action.
+- **General words fit any draft:** "yes", "ok", "approve", "approved", "confirm", "confirmed", "go ahead", "do it", 👍, "อนุมัติ",
+  "ยืนยัน", "โอเค", "ตกลง". That is the whole list, on purpose: any other word means the agent asks again. An order that breaks off
+  ("ok and") is refused.
+- **Add your own words** in `OWNER_CONFIRM_WORDS`, for example `ship,release`. They then count for every tool, also "send" or
+  "cancel" if you add those.
 - **"send it"** covers the one draft shown since the human's previous message. If several were shown, or none, the
   agent must ask for the number, or show the draft again. So a "yes" to something else never sends yesterday's draft.
 - **"send 41, 42, 45"** approves several waiting drafts in one order: exactly those, each shown before. The agent then
@@ -83,7 +91,7 @@ The hook cannot see whether the human read it. Draft numbers should be unique: l
 | Variable | Default | Meaning |
 |---|---|---|
 | `OWNER_CONFIRM_TOOL_RE` | `^mcp__.+__.+$` | tools to check |
-| `OWNER_CONFIRM_WORDS` | none | your own go words, comma separated |
+| `OWNER_CONFIRM_WORDS` | none | your own go words, comma separated; they count for every tool |
 
 A tool that calls another one (`{"name": ..., "arguments": {...}}`) is judged by the inner call.
 
@@ -99,12 +107,12 @@ b.call("send_email", {"to": "buyer@example.org", "order": "PENDING-1"})   # reco
 
 pkg = b.package("New order from ACME")
 r = submit(gate, pkg)                                         # one draft, one preview for the human
-approve(gate, pkg, r["draft_id"], "yes, send it",
+approve(gate, pkg, r["draft_id"], "yes, do it",
         executors={"create_order": orders.create, "send_email": mailer.send})
 # create_order runs, its result id replaces PENDING-1, then send_email runs
 ```
 
-A tool that is in neither list is refused.
+A tool that is in neither list is refused. A job is more than one action, so it takes a general word ("yes", "approve"), not "send".
 
 ## Helpers (optional)
 
