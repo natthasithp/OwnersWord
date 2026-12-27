@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: MIT
-"""OwnersWord: guardrails that keep AI agents from acting without the owner's own word.
+"""OwnersWord: the owner sees the exact draft and orders once, in their own typed words. Everything else the agent does itself.
 
 Modules:
-    ownersword.send_gate   two-call draft / confirm gate with an audit table (SQLite)
-    ownersword.chain       finds a changed, removed, added or moved row of that log
-    ownersword.bridge      record-then-replay bridge for an event-driven agent
-    ownersword.trust       a kind of action goes alone after N clean decisions in a row; any doubt asks
-    ownersword.hooks.*     Claude Code guard hooks, run as `python3 -m ownersword.hooks.<name>`
+    ownersword.send_gate                    two-call draft / confirm gate (SQLite)
+    ownersword.hooks.owner_typed_confirm    the order must be typed by the human, for that draft (Claude Code hook)
+    ownersword.bridge                       a whole job recorded, shown as one draft, replayed after one order
+    ownersword.hooks.compact_carry          helper: keeps the human's words across context compaction
+    ownersword.hooks.db_schema_hint         helper: real table and column names after a wrong guess
 """
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"

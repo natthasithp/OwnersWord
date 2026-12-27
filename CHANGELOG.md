@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.6.0
+
+One gate and as little else as possible: the owner sees the exact draft and orders once; everything else the agent does itself.
+This version breaks old names on purpose. The upgrade steps are in the README.
+
+Changed:
+
+- A draft lives 24 hours (`ttl_s`), before 60 minutes. There is no waiting time before a confirmation any more.
+- One order may approve several waiting drafts: "send 41, 42" covers exactly those.
+- Tighter, because drafts live longer: "send it" without a number covers only the one draft shown since the human's previous
+  message. Before, any draft shown earlier could be confirmed with it. A number that is not this draft's is refused.
+- Tighter: a confirming call that the hook cannot check (no transcript, internal error) is denied; before, it passed.
+- Tighter: without a `confirm_check` the gate accepts only a plain go-ahead; before, any text.
+- `owner_typed_confirm` looks into wrapper calls (`{"name", "arguments"}`) without a setting.
+- "and" / "และ" may stand between draft numbers.
+- The draft's row is the only record. A database error before the action comes through as an exception, nothing is executed.
+- `canonical_args` returns text, before a dict.
+
+Removed:
+
+- Modules: `ownersword.chain`, `ownersword.trust`, and in `ownersword.hooks`: `wait_guard`, `memory_index_guard`,
+  `context_handoff`, `tool_first`, `done_needs_proof`, `dead_dependency_guard`, with all their environment variables
+  (`WAIT_GUARD_*`, `MEMIDX_*`, `CONTEXT_HANDOFF_*`, `TOOL_FIRST_*`, `DONE_PROOF_*`, `DEAD_DEP_*`).
+- `send_gate`: `SendGate(min_age_s=, anchor=)`, `SendGate.anchor`, `.min_age_s`, `.verify_log()`, `.audit_log()`, `args_hash`,
+  `SCHEMA_PATH` and the file `schema.sql` (now `SCHEMA`), the `audit` table in new files, the error codes `too_fast`,
+  `log_failed`, `draft_not_as_logged` and the answer key `retry_after_s`.
+- `bridge`: `Bridge(never=)`, `fingerprint`, the package key `fingerprint`, the error code `refused` (now `unknown_tool`).
+- `owner_typed_confirm`: `OWNER_CONFIRM_REFUSAL_RE`, `OWNER_CONFIRM_MIN_CHARS`, `OWNER_CONFIRM_WRAPPER`, `OWNER_CONFIRM_LOG`, and
+  `shown_keys` (now `shown_drafts`).
+- `words`: `REFUSAL`, `refuses`, and the `pattern` argument of `whole_line`. A word that is not a known go word is refused
+  anyway.
+
 ## 0.5.0
 
 - The send gate's audit log is now hash-chained: a changed, removed, added or moved row is found, and so is a draft that was

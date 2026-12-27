@@ -9,8 +9,8 @@ its tools:
   * read tools run live, so the agent works from real data
   * write tools are RECORDED, never executed; each returns a placeholder ("PENDING-1", "PENDING-2", ...)
     that later calls may use as an argument, so the agent can chain "create the order, then email it"
-  * NEVER tools (sign, approve, delete, transfer money ...) are refused, whatever else is configured
-  * the recorded calls become one approval package (ordered calls + fingerprint)
+  * a tool that is in neither list is refused
+  * the recorded calls become one approval package
   * on approval the package goes through the two-call send gate (send_gate.SendGate): the human sees one
     preview and confirms once; the calls then replay in order, placeholders replaced by real results.
 
@@ -18,7 +18,6 @@ Pure Python, standard library only.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from dataclasses import asdict, dataclass, field
@@ -53,11 +52,6 @@ def substitute(value: Any, resolved: dict) -> Any:
     return value
 
 
-def fingerprint(calls: list) -> str:
-    blob = json.dumps([[c.tool, c.args] for c in calls], sort_keys=True, ensure_ascii=False, default=str)
-    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
-
-
 def default_resolve(result: Any) -> Any:
     """Real id from a write result: result["id"] for a dict, else the result itself."""
     return result.get("id") if isinstance(result, dict) else result
@@ -67,13 +61,10 @@ def default_resolve(result: Any) -> Any:
 class Bridge:
     read_tools: dict                       # name -> callable(args) -> result
     write_tools: set                       # names that are recorded, never run here
-    never: set = field(default_factory=set)
     calls: list = field(default_factory=list)
 
     def call(self, name: str, args: dict | None = None) -> dict:
         args = dict(args or {})
-        if name in self.never:
-            return {"ok": False, "error": "refused", "message": "%s is never available to the agent" % name}
         if name in self.write_tools:
             seq = len(self.calls) + 1
             rec = RecordedCall(seq=seq, tool=name, args=args, placeholder="PENDING-%d" % seq)
@@ -93,7 +84,7 @@ class Bridge:
         return {"ok": False, "error": "unknown_tool", "message": "%s is not offered" % name}
 
     def package(self, summary: str = "") -> dict:
-        return {"summary": summary, "calls": [asdict(c) for c in self.calls], "fingerprint": fingerprint(self.calls)}
+        return {"summary": summary, "calls": [asdict(c) for c in self.calls]}
 
 
 def render_preview(package: dict) -> str:
@@ -101,8 +92,6 @@ def render_preview(package: dict) -> str:
     for c in package.get("calls") or []:
         lines.append("%s  %s %s" % (c["placeholder"], c["tool"], json.dumps(c["args"], ensure_ascii=False,
                                                                             sort_keys=True, default=str)))
-    lines.append("")
-    lines.append("fingerprint %s" % package.get("fingerprint", "")[:16])
     return "\n".join(lines)
 
 
@@ -110,8 +99,6 @@ def _replay(executors: dict, resolve_fn: Callable[[Any], Any]) -> Callable[[dict
     def action(args: dict) -> dict:
         pkg = args["package"]
         calls = [RecordedCall(**c) for c in pkg.get("calls") or []]
-        if fingerprint(calls) != pkg.get("fingerprint"):
-            raise ValueError("package fingerprint mismatch")
         missing = sorted({c.tool for c in calls if c.tool not in executors})
         if missing:
             raise ValueError("no executor for: %s" % ", ".join(missing))

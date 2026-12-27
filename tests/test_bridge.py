@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: MIT
 import pytest
 
-from ownersword.bridge import Bridge, approve, fingerprint, render_preview, submit, substitute
+from ownersword.bridge import Bridge, approve, render_preview, submit, substitute
 from ownersword.send_gate import SendGate
 
 
 def make_bridge():
     return Bridge(read_tools={"find_customer": lambda a: {"name": a["name"], "id": "C-1"}},
-                  write_tools={"create_order", "create_invoice"},
-                  never={"delete_order"})
+                  write_tools={"create_order", "create_invoice"})
 
 
 def record(b):
@@ -27,7 +26,7 @@ def test_reads_run_writes_record():
 
 def test_refusals():
     b = make_bridge()
-    assert b.call("delete_order", {"id": 1})["error"] == "refused"
+    assert b.call("delete_order", {"id": 1})["error"] == "unknown_tool"
     assert b.call("drop_everything")["error"] == "unknown_tool"
     assert b.call("create_invoice", {"order": "PENDING-1"})["error"] == "unknown_placeholder"
     b.call("create_order", {"qty": 1})
@@ -40,18 +39,17 @@ def test_substitute_keeps_types():
         {"order": 17, "note": "for 17", "list": [17]}
 
 
-def test_package_preview_and_fingerprint():
+def test_package_preview():
     b = make_bridge()
     record(b)
     pkg = b.package("Order for Acme")
     text = render_preview(pkg)
     assert text.startswith("Order for Acme") and "PENDING-2  create_invoice" in text
-    assert pkg["fingerprint"] == fingerprint(b.calls)
 
 
 @pytest.fixture
 def gate(tmp_path):
-    return SendGate(str(tmp_path / "g.db"), min_age_s=0)
+    return SendGate(str(tmp_path / "g.db"))
 
 
 def executors(log, fail_on=None):
