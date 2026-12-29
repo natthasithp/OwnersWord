@@ -2,6 +2,7 @@
 """The order rule with the made-up English words of examples/english_words.py."""
 import importlib.util
 import pathlib
+import re
 import types
 
 import pytest
@@ -116,12 +117,36 @@ def test_a_number_the_draft_shows():
         assert both("sign 41300", about) == ("other_draft", "other_draft"), about
 
 
-def test_amounts():
-    for text in ("pay 41500", "pay 41,500", "pay 41500 and 12000", "pay it"):
-        assert ask(text, "pay_invoice") == "", text
-    assert ask("pay 41300 dollars", "pay_invoice") == ask("pay 41300", "pay_invoice", about="Total 141,300.00") == "other_draft"
-    assert ask("pay 41300", "pay_invoice", about="Bill of Dana") == ""               # this draft shows no amount to compare with
-    assert ask("save 41300", "save_contact", about="Limit 41,300") == ""
+@pytest.mark.parametrize("text", [
+    "pay 41,300", "pay 41300", "pay 41300.00", "pay 41,300.50", "pay 8000", "pay 800", "pay 41,300 dollars", "pay 50 dollars", "pay 41200 41,300", "pay #41200 41,300",
+    "pay #41200 41300 dollars", "pay draft 41200 total 41300", "pay total: 11009", "pay #41,300", "pay 41300,41400", "pay 41300-41302", "pay 41300,8000", "pay 8000-9000", "pay 41,300/2", "pay 41.300,00", "pay 41300,50",
+    "pay 41,50", "pay 1,500", "pay 141,500", "pay 415000", "pay 100011009 - 41,300", "pay 11009 dollars", "pay\n41,300", "pay\n41300.00", "pay\n+41,300", "pay\n1. 41,300"])
+def test_another_amount(text):
+    assert ask(text, "pay_invoice", quote=text.splitlines()[0]) == "other_draft"
+
+
+@pytest.mark.parametrize("text", [
+    "pay it", "pay 41500", "pay 41,500", "pay 41,500.00", "pay 41500.0", "pay 41500 dollars", "pay 41500 and 12000", "pay 41,500 and 12,000", "1. pay 41,500", "pay\n41,500",
+    "pay 41200", "pay #41200", "pay 41200, 41300", "pay 41200,41300", "pay 41199-41201", "pay 100011009", "pay 100011009-014", "pay 11009", "pay 009", "pay all 2",
+    "pay 300 bags", "pay\n2. close the card 5521", "pay\nsend #41300"])
+def test_his_payment_orders_still_pass(text):
+    assert ask(text, "pay_invoice", quote=text.splitlines()[0]) == ""
+
+
+def test_a_number_the_draft_shows_as_something_else():
+    about = "Bill 7781234, 15,230 kg, total 41,500.00"
+    assert ask("pay invoice 7781234", "pay_invoice", about=about) == ask("pay 41500", "pay_invoice", about="Dana $41500, 15,230 kg") == ""
+    assert ask("pay 41,300", "pay_invoice", about="Bill of Dana, ref 41500") == ""  # it shows no money: nothing to compare with
+    assert ask("save 41300", "save_contact", about="Limit 41,300") == ask("sign 41,300", "sign_contract") == ""      # compared only for AMOUNT_KINDS
+
+
+def test_what_a_draft_states_is_a_setting():
+    rule = order.Rule(types.SimpleNamespace(**{k: getattr(words, k) for k in order.WORDS}, AMOUNTS=lambda text: re.findall(r"total=([\d.]+)", text)))
+
+    def problem(text, about="ref=41,300.00 total=41500"):
+        return rule.problem(text, text, "pay_invoice", draft_id=41200, about=about)
+    assert problem("pay 41,300") == problem("pay 8000") == "other_draft"
+    assert problem("pay 41,500") == problem("pay 41500", "total=41500.0") == problem("pay 41,300", "ref=41,300.00") == ""
 
 
 def test_a_new_figure_in_an_edit_is_no_draft_number():

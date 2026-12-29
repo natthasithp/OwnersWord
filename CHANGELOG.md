@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.2
+
+Security fix. For the kinds in `AMOUNT_KINDS`, an amount in the order must be an amount the draft states.
+
+- "pay 41,300", "pay 41300", "pay 41300.00" and "pay 50 dollars" are refused for a payment of 41,500: the answer is `other_draft`. Before, only
+  "pay 41300" was, and only when the draft wrote its amount with commas or two decimals.
+- Every number in the order counts as an amount unless something else explains it: a draft number, a document number or its end, a date, a
+  percentage, a number followed by `UNIT`, a whole number the draft shows as something else, or a count of one or two digits.
+- Amounts are compared by value: 41500, 41,500 and 41,500.00 are the same. An order with two amounts fits a draft that states one of them.
+- A draft that states no amount cannot be compared, and the order stands.
+- New optional settings: `AMOUNTS`, a function that reads the amounts a draft states, `CURRENCY`, the words after an amount, and
+  `SUM`, the words before it. Set `AMOUNTS` if your drafts show other numbers beside the amount. Without it, any number in a draft that shows money is accepted.
+
+There is nothing you must change in your settings. If your `UNIT` holds a currency, move that word to `CURRENCY`.
+
 ## 0.7.1
 
 Security fix. An order that names another draft by its bare number is refused for every action, not only for sending.

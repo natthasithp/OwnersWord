@@ -19,6 +19,7 @@ import hashlib
 import json
 import logging
 import re
+from decimal import Decimal
 
 LOG = logging.getLogger(__name__)
 
@@ -41,12 +42,20 @@ WORDS = {
     "DOC": "(re) document number: group 1 whole, group 2 end of a range", "DRAFT_NO": "(re) a draft number", "DRAFT_NAMED": "(re) a number called a draft",
 }
 # may be left out
-OPTIONAL = {"UNIT": "(re) what follows a quantity: such a number is never a draft number, except when sending; for AMOUNT_KINDS it must be shown"}
+OPTIONAL = {"UNIT": "(re) what follows a quantity of goods: such a number is never a draft number, except when sending",
+            "AMOUNTS": "for AMOUNT_KINDS: a function, draft text -> the amounts it states (none = nothing to compare). Without it every "
+                       "number in a draft that shows money counts",
+            "CURRENCY": "(re) what follows an amount: 'dollars', 'thousand'", "SUM": "(re) what stands before an amount: 'total', '$'"}
 
 _TIME_NOTE = re.compile(r"\s*<system-reminder>\s*Message sent at [^<]{0,80}</system-reminder>\s*")
 _PASTED = re.compile(r"<pasted_content\b[^>]*>.*?</pasted_content\b[^>]*>", re.S | re.I)
 _FOREIGN = re.compile(r"<\s*/?\s*(?:pasted_content|system-reminder|webhook|task-notification|cross-session|wake|event)\b", re.I)
 _CARD = re.compile(r"^Send draft \d+ of the drafted-message card \S+ \(card as first posted\)\.?$", re.I)      # the Claude app's own button
+_MONEY = re.compile(r"(?<![\d.,])\d{1,3}(?:,\d{3})+(?![\d,]*\d)|\d\.\d{2}(?!\d)|[$\u20ac\u00a3\u00a5\u0e3f]\s?\d")
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+_PLAIN = re.compile(r"(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?")
+_NO_AMOUNT = re.compile(r"^\s*\d{1,3}[.)](?!\d)|(?<![\d,.])\d{1,2}/\d{1,2}(?:/\d{2,4})?(?![\d/,.]*\d)|(?<!\d)(?:19|2[05])\d\d-\d\d(?:-\d\d)?(?!\d)|\d+(?:\.\d+)?\s?%")
+_RANGE = re.compile(r"(?<!\d)(\d{5,7})\s?-\s?(\d{5,7})(?!\d)")
 CONTROL_KEYS = ("draft_id", "owner_confirm")
 EDIT_SHORT = 4          # a changed piece shorter than this must follow the order "old ... new" (a lone digit matches by chance)
 
@@ -173,27 +182,55 @@ class Rule:
         """"sign 222222" names a draft too, shown before or not. -> the bare numbers of 5 to 7 digits that are nothing else: empty when the
         draft shows one of them, whole or as the end of a document number"""
         kind = self.w.TOOL_KIND.get(tool)
-        amounts = kind in self.w.AMOUNT_KINDS
         strict = tool in self.w.SENDS or kind in (self.w.TOOL_KIND.get(self.w.SIGN_TOOL), self.w.TOOL_KIND.get(self.w.VOID_TOOL))
-        if amounts and not re.search(r"\d,\d{3}(?!\d)|\d\.\d{2}(?!\d)", about):
-            return set()                            # it may be an amount, and this draft shows none to compare with
         shown = about if strict else about + " " + re.sub(r"(?<![\d,.])\d{1,3}(?:,\d{3})+(?![\d,])", lambda m: m[0].replace(",", ""), about)
         papers = docs | self.numbers_named(about)
-        out, unit = set(), getattr(self.w, "UNIT", None)
+        out, units = set(), [u for u in (getattr(self.w, k, None) for k in ("UNIT", "CURRENCY")) if u]
         for ln in lines:
             if self.is_edit_order(ln, tool):        # its new figure is not in the draft yet; edit_of proves the edit
                 continue
-            for lo, hi in re.findall(r"(?<!\d)(\d{5,7})\s?-\s?(\d{5,7})(?!\d)", ln):
+            for lo, hi in _RANGE.findall(ln):
                 if int(lo) <= draft <= int(hi):
                     return {draft}
             for m in re.finditer(r"(?<!\d)(?<!\d[.-])(?<!#)(\d{5,7})(?!\d|[.]\d)", ln):
                 n = m[1]
-                if unit and not amounts and tool not in self.w.SENDS and unit.match(ln[m.end():]):
+                if tool not in self.w.SENDS and any(u.match(ln[m.end():]) for u in units):
                     continue                        # "41300 kg"
                 if re.search(r"(?<![\d.,])%s(?!\d|,\d{3}(?!\d))" % n, shown) or any(d.endswith(n) for d in papers):
                     return set()
                 out.add(int(n))
         return out
+
+    def _other_amount(self, lines, beside, draft: int, docs: set, about: str) -> bool:
+        """the order names amounts, and none is what this draft states. Every number in it is an amount unless something else explains it: a draft,
+        a document, a date, a quantity, a count of one or two digits. beside = the other lines of the message: a number alone, or a clear amount"""
+        def value(x):
+            return Decimal(x.replace(",", "")) if _PLAIN.fullmatch(x) else None
+        read, unit, money, total = (getattr(self.w, k, None) for k in ("AMOUNTS", "UNIT", "CURRENCY", "SUM"))
+        before = total and re.compile(r"(?:%s)[\s:=]*$" % total.pattern, total.flags)
+        whole = {value(x) for x in _NUMBER.findall(about)}
+        shows = {Decimal(str(x)) for x in read(about)} if read else whole if _MONEY.search(about) else set()
+        if not shows:
+            return False                            # nothing to compare with
+        papers, named, clean = docs | self.numbers_named(about), set(), []
+        for ln in [*lines, *beside]:
+            for lo, hi in _RANGE.findall(ln):       # "41300-41302" are drafts
+                if not int(lo) <= draft <= int(hi):
+                    return True
+            text = re.sub(r"(?<=\d{5}),(?=\d{5})", " ", _RANGE.sub(" %d " % draft, _NO_AMOUNT.sub(" ", ln)))
+            text = self.w.DOC.sub(lambda m: " " if m[0] == m[1] or re.fullmatch(r"-\d+", m[0][len(m[1]):]) and not re.match(r"[,.]\d", m.string[m.end():])
+                                  else " " + m[0][len(m[1]):], text)
+            clean.append((ln in lines or not re.search(r"[^\W\d]", ln),
+                          self.w.DRAFT_NAMED.sub(lambda m: m[0] if re.match(r"[,.]?\d", m.string[m.end():]) else " %s " % m[1], text)))
+        found = [(sure, m, money and money.match(text[m.end():]) or before and before.search(text[:m.start()]), unit and unit.match(text[m.end():])) for sure, text in clean for m in _NUMBER.finditer(text)]
+        own = any(m[0].isdigit() and int(m[0]) == draft and not cur for _s, m, cur, _u in found)
+        for sure, m, cur, qty in found:
+            n = m[0]
+            if not cur and (qty or n.isdigit() and (
+                    len(n) < 3 or not sure or int(n) == draft or own and 5 <= len(n) <= 7 or any(d.endswith(n) for d in papers) or value(n) in whole - shows)):
+                continue
+            named.add(value(n))
+        return bool(named) and not named & shows
 
     def problem(self, msg, quote, tool: str = "", **k) -> str:
         """_problem, and any error in it = not an order. Never raises: a crash here must not make the caller skip the gate"""
@@ -205,7 +242,7 @@ class Rule:
 
     def _problem(self, msg, quote, tool: str = "", *, docs=(), draft_id=0, seen_ids=(), about: str = "", closed: bool = True) -> str:
         """"" = the owner's order for this action, else not_in_owner_message, not_whole_order, owner_said_wait, other_document,
-        other_draft. about = what the draft shows. closed=False = only the quote is known: a word the closed list does not
+        other_draft (another draft, or an amount this draft does not state). about = what the draft shows. closed=False = only the quote is known: a word the closed list does not
         know may be a name the draft writes differently"""
         text = typed_text(msg)
         lines = text.splitlines()
@@ -246,7 +283,13 @@ class Rule:
         lines_too = [ln for ln in lines if ln not in good and (re.fullmatch(r"[\d\s,]+", ln) or self.w.DRAFT_NAMED.fullmatch(ln)
                                                                or self.line_is_order(ln, tool, about, closed))]
         nums |= {int(n) for ln in lines_too for n in self.w.DRAFT_NAMED.findall(ln)}
-        nums |= self._bare_numbers(good + lines_too, tool, int(draft_id or 0), mine, str(about or ""))
+        if self.w.TOOL_KIND.get(tool) in self.w.AMOUNT_KINDS:
+            beside = [ln for ln in lines if ln not in good and (self.line_is_order(ln, tool, about, closed)
+                                                                or not any(self.line_is_order(ln, t, about) for t in self.w.ORDER_TOOLS))]
+            if self._other_amount(good, beside, int(draft_id or 0), mine, str(about or "")):
+                return "other_draft"
+        else:
+            nums |= self._bare_numbers(good + lines_too, tool, int(draft_id or 0), mine, str(about or ""))
         if draft_id and nums and int(draft_id) not in nums:
             return "other_draft"
         return ""

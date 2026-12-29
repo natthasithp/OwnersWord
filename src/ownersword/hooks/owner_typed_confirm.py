@@ -26,7 +26,7 @@ WHY = {
     "not_typed_by_owner": "the latest message in this chat was not typed by the owner himself (another AI, a schedule or a ready text) — draft #%s waits for his own word",
     "not_whole_order": "`owner_confirm` of draft #%s is only a piece of a word he typed — quote his whole line",
     "other_document": "the owner named another document than the one in draft #%s — show him the right draft",
-    "other_draft": "the owner named another draft number than #%s — confirm the draft he named",
+    "other_draft": "the owner named another draft number than #%s, or an amount it does not state — confirm the draft he named",
     "not_in_owner_message": "`owner_confirm` of draft #%s is not in what the owner actually typed — quote his words verbatim ⛔ never make them up",
 }
 
