@@ -64,6 +64,8 @@ In a real hook the list of messages comes from `owner_candidates`, see [the hook
   never count.
 - "change 7 May to 8 May and send" may carry an edited text. `attest` answers only whether it is an order; `rule.edit_of` compares the texts and accepts only the
   change that is written there.
+- A payment order may name an amount, and at least one amount it names must be one the draft states. "pay 41,300" is refused for a draft of 41,500, and
+  "pay 41500" and "pay" are orders. This goes for the kinds you list in `AMOUNT_KINDS`.
 
 ### The Claude Code hook
 
@@ -111,7 +113,16 @@ They block nothing, and any internal error means no output. Use the `python3` of
 ## Settings
 
 **Your words.** `ownersword.order.WORDS` lists every name and what it holds. There are no built-in words: a missing setting is an error at the start, not a
-silent default. Put every form you really type, and every form that must be refused, in a test of your own.
+silent default. Four settings may be left out:
+
+| Setting | What it holds |
+|---|---|
+| `AMOUNTS` | a function that reads the amounts a draft states. Without it, any number in a draft that shows money is accepted, and only forms like 41,500, 41500.00 or $41500 count as money: a draft that says "41500 dollars" is not compared |
+| `CURRENCY` | the words after an amount, such as "dollars" |
+| `SUM` | the words before an amount, such as "total" |
+| `UNIT` | the words after a quantity, such as "kg": "41300 kg" is no draft number, except in an order to send or when draft 41300 was shown before |
+
+Put every form you really type, and every form that must be refused, in a test of your own.
 
 **The helpers** read environment variables, `COMPACT_CARRY_*` and `DB_SCHEMA_HINT_*`. They are listed at the top of
 [`compact_carry.py`](https://github.com/natthasithp/OwnersWord/blob/main/src/ownersword/hooks/compact_carry.py) and
@@ -123,6 +134,7 @@ silent default. Put every form you really type, and every form that must be refu
 - The hook cannot see whether the owner read the draft. A draft counts as shown when `draft_id: 412` or `#412` stands in the conversation before the message.
 - **A bare number is taken for a draft number only when it has 5 to 7 digits.** "sign 41300" is refused for draft 41200, unless that draft shows 41300. "send 413" is
   accepted for draft 412 if no draft 413 was shown before. "send draft 413" and "send #413" are refused.
+- **A draft that states no amount cannot be compared**, so an order that names one stands.
 - It knows only the words you give it. `english_words.py` is a small made-up set, not a finished one.
 - It does not store drafts, run actions or check what the draft says.
 
@@ -135,7 +147,7 @@ you use those, stay on 0.6.1 (`pip install "ownersword==0.6.1"`). The helpers st
 
 A new version is published as a trial first, with a number that ends in `rc1`. pip gives you a trial only when you ask for it, by that exact number or
 with `--pre`. We run the trial on our own server. If nothing breaks, the same code is published as the real version. If something does, we fix it and
-publish the next trial. We started this on 29 December 2026; 0.7.0 came out before that.
+publish the next trial. We started this on 29 December 2026, and 0.7.1 is the first version that went this way.
 
 What changed in each version is in the [CHANGELOG](https://github.com/natthasithp/OwnersWord/blob/main/CHANGELOG.md).
 
