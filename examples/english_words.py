@@ -23,7 +23,7 @@ POLITE = re.compile(r"\b(?:please|thanks)\b|[\s\"'.,!]+", I)
 QUOTE_POLITE = re.compile(r"\bplease\b|\s+", I)
 POLITE_END = re.compile(r"(?:\s|please\b|thanks\b|[.!])+$", I)
 POLITE_WORDS = r"\bplease\b|\bthanks\b"
-FILL = r"\b(?:it|this|that|now|the|all|both|draft|and|invoice|contract|email|to|order)\b"
+FILL = r"\b(?:it|this|that|now|the|all|both|draft|and|invoice|contract|email|to|order|kg|bags?|dollars?)\b"
 LEAD = re.compile(r"^(?:\d{1,3}[.)]\s*|(?:ok(?:ay)?|yes|good|please)\b[\s,]*)+", I)
 NO_WAIT = re.compile(r"^no need to wait[\s,]*", I)
 
@@ -53,3 +53,4 @@ MORE_WORK = re.compile(r"^(?:\d{1,2}[.)]|(?:draft|list|close|open|find)\b)", I)
 DOC = re.compile(r"\b(\d{9})(?:-(\d{1,3}))?\b")                      # our made-up document numbers have nine digits
 DRAFT_NO = re.compile(r"\b(\d{2,6})\b")
 DRAFT_NAMED = re.compile(r"(?:#|\bdraft\s*#?)\s*(\d{1,6})\b", I)
+UNIT = re.compile(r"\s*(?:kg|bags?|dollars?)\b", I)                       # may be left out

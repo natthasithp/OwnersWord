@@ -8,4 +8,4 @@ Modules:
     ownersword.hooks.db_schema_hint         helper: real table and column names after a wrong guess
 """
 
-__version__ = "0.7.0"
+__version__ = "0.7.1"

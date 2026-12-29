@@ -40,6 +40,8 @@ WORDS = {
     "MORE_WORK": "(re) a line that gives more work", "TAKE_BACK": "(re) a whole line that only cancels", "CANCEL_WORD": "(re) taken out before NOT_ORDER for the void kind",
     "DOC": "(re) document number: group 1 whole, group 2 end of a range", "DRAFT_NO": "(re) a draft number", "DRAFT_NAMED": "(re) a number called a draft",
 }
+# may be left out
+OPTIONAL = {"UNIT": "(re) what follows a quantity: such a number is never a draft number, except when sending; for AMOUNT_KINDS it must be shown"}
 
 _TIME_NOTE = re.compile(r"\s*<system-reminder>\s*Message sent at [^<]{0,80}</system-reminder>\s*")
 _PASTED = re.compile(r"<pasted_content\b[^>]*>.*?</pasted_content\b[^>]*>", re.S | re.I)
@@ -167,6 +169,32 @@ class Rule:
                 out |= {"%0*d" % (len(a), n) for n in range(lo, min(hi, lo + 200) + 1)}
         return out
 
+    def _bare_numbers(self, lines, tool: str, draft: int, docs: set, about: str) -> set:
+        """"sign 222222" names a draft too, shown before or not. -> the bare numbers of 5 to 7 digits that are nothing else: empty when the
+        draft shows one of them, whole or as the end of a document number"""
+        kind = self.w.TOOL_KIND.get(tool)
+        amounts = kind in self.w.AMOUNT_KINDS
+        strict = tool in self.w.SENDS or kind in (self.w.TOOL_KIND.get(self.w.SIGN_TOOL), self.w.TOOL_KIND.get(self.w.VOID_TOOL))
+        if amounts and not re.search(r"\d,\d{3}(?!\d)|\d\.\d{2}(?!\d)", about):
+            return set()                            # it may be an amount, and this draft shows none to compare with
+        shown = about if strict else about + " " + re.sub(r"(?<![\d,.])\d{1,3}(?:,\d{3})+(?![\d,])", lambda m: m[0].replace(",", ""), about)
+        papers = docs | self.numbers_named(about)
+        out, unit = set(), getattr(self.w, "UNIT", None)
+        for ln in lines:
+            if self.is_edit_order(ln, tool):        # its new figure is not in the draft yet; edit_of proves the edit
+                continue
+            for lo, hi in re.findall(r"(?<!\d)(\d{5,7})\s?-\s?(\d{5,7})(?!\d)", ln):
+                if int(lo) <= draft <= int(hi):
+                    return {draft}
+            for m in re.finditer(r"(?<!\d)(?<!\d[.-])(?<!#)(\d{5,7})(?!\d|[.]\d)", ln):
+                n = m[1]
+                if unit and not amounts and tool not in self.w.SENDS and unit.match(ln[m.end():]):
+                    continue                        # "41300 kg"
+                if re.search(r"(?<![\d.,])%s(?!\d|,\d{3}(?!\d))" % n, shown) or any(d.endswith(n) for d in papers):
+                    return set()
+                out.add(int(n))
+        return out
+
     def problem(self, msg, quote, tool: str = "", **k) -> str:
         """_problem, and any error in it = not an order. Never raises: a crash here must not make the caller skip the gate"""
         try:
@@ -215,8 +243,10 @@ class Rule:
         seen = {int(x) for x in seen_ids or () if str(x).isdigit()}
         nums = {int(n) for ln in good for n in self.w.DRAFT_NO.findall(ln)} & seen
         nums |= {int(n) for ln in good for n in self.w.DRAFT_NAMED.findall(ln)}
-        if tool in self.w.SENDS:                    # "send 222222" names a draft, unless this draft shows that number
-            nums |= {int(n) for ln in good for n in re.findall(r"(?<![\d.,#-])(\d{5,7})(?![\d.,-]*\d)", ln) if n not in str(about or "")}
+        lines_too = [ln for ln in lines if ln not in good and (re.fullmatch(r"[\d\s,]+", ln) or self.w.DRAFT_NAMED.fullmatch(ln)
+                                                               or self.line_is_order(ln, tool, about, closed))]
+        nums |= {int(n) for ln in lines_too for n in self.w.DRAFT_NAMED.findall(ln)}
+        nums |= self._bare_numbers(good + lines_too, tool, int(draft_id or 0), mine, str(about or ""))
         if draft_id and nums and int(draft_id) not in nums:
             return "other_draft"
         return ""

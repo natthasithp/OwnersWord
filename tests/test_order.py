@@ -82,6 +82,58 @@ def test_another_draft_or_document():
     assert R.problem(q, q, "sign_contract", docs=["100000019"]) == "other_document"
 
 
+PAPER = "Contract 100011009 for Dana, total 41,500.00"
+
+
+def ask(text, tool, draft=41200, seen=(41200,), about=PAPER, quote=""):
+    return R.attest(quote or text, [cand(text, seen_ids=list(seen))], tool, draft_id=draft, docs=["100011009"] if about == PAPER else (), about=about)
+
+
+@pytest.mark.parametrize("text,tool", [("sign 41300", "sign_contract"), ("send 41300", "send_email"), ("pay 41300", "pay_invoice"), ("cancel 41300", "cancel_order"),
+                                       ("save 41300", "save_contact"), ("approve 41300", "sign_contract"), ("sign 41300,41400", "sign_contract"),
+                                       ("sign 41300, 41400", "sign_contract"), ("sign 41300-41302", "sign_contract"), ("sign\n41300", "sign_contract")])
+def test_the_bare_number_of_another_draft(text, tool):
+    assert ask(text, tool) == ask(text, tool, seen=(41200, 41300)) == "other_draft"
+    assert ask(text, tool, draft=41300, seen=(41300,)) == ""                      # his own draft, by its number
+
+
+def test_an_order_of_the_same_kind_on_another_line_names_its_draft():
+    assert ask("sign 41300\napprove", "sign_contract", quote="approve") == ask("sign\ndraft 41300", "sign_contract", quote="sign") == "other_draft"
+    assert ask("sign\nsend #41300", "sign_contract", quote="sign") == ask("sign 41200\nsign 41300", "sign_contract", quote="sign 41200") == ""
+
+
+@pytest.mark.parametrize("text", ["sign 41200", "sign 41200, 41300", "sign #41200", "sign draft 41200", "sign 41199-41201", "sign 100011009", "sign 100011009-014",
+                                  "sign 11009", "sign 11009, 11010", "sign it", "sign all 4", "sign 41300 kg"])
+def test_the_usual_signing_orders_still_pass(text):
+    assert ask(text, "sign_contract") == ""
+
+
+def test_a_number_the_draft_shows():
+    def both(text, about):
+        return ask(text, "sign_contract", about=about), ask(text.replace("sign", "send"), "send_email", about=about)
+    assert both("sign 41300", "Weight 41300") == ("", "")
+    for about in ("Total 41,300.00", "Total 141,300.00", "Ticket 9941300", "Ticket 4130011"):              # an amount or a piece of a longer number is not a draft
+        assert both("sign 41300", about) == ("other_draft", "other_draft"), about
+
+
+def test_amounts():
+    for text in ("pay 41500", "pay 41,500", "pay 41500 and 12000", "pay it"):
+        assert ask(text, "pay_invoice") == "", text
+    assert ask("pay 41300 dollars", "pay_invoice") == ask("pay 41300", "pay_invoice", about="Total 141,300.00") == "other_draft"
+    assert ask("pay 41300", "pay_invoice", about="Bill of Dana") == ""               # this draft shows no amount to compare with
+    assert ask("save 41300", "save_contact", about="Limit 41,300") == ""
+
+
+def test_a_new_figure_in_an_edit_is_no_draft_number():
+    msg = "change 15000 to 16000 and send"
+    assert ask(msg, "send_email", about="Weight 15000") == "" and ask("change 15000 to 16000 and send #41300", "send_email", about="Weight 15000") != ""
+
+
+def test_unit_may_be_left_out():
+    bare = order.Rule(types.SimpleNamespace(**{k: getattr(words, k) for k in order.WORDS}))
+    assert bare.problem("sign 41300 kg", "sign 41300 kg", "sign_contract", draft_id=41200, closed=False) == "other_draft"
+
+
 def test_an_error_is_never_an_order(monkeypatch):
     monkeypatch.setattr(R, "_problem", lambda *a, **k: 1 / 0)
     assert R.problem("send it", "send it", "send_email") == "check_failed"

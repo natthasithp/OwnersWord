@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.1
+
+Security fix. An order that names another draft by its bare number is refused for every action, not only for sending.
+
+- "sign 41300" no longer confirms draft 41200 when draft 41300 was never shown: the answer is `other_draft`. The same for a list
+  ("sign 41300,41400"), a range ("sign 41300-41302"), and a number on a line of its own under the order.
+- This looks at numbers of 5 to 7 digits. One the draft shows counts for this draft: whole, or as the end of a document number.
+  For sending, signing and cancelling, 41300 is not the amount 41,300; for the other actions it is.
+- For the kinds in `AMOUNT_KINDS`: "pay 41300" is refused when the draft shows amounts and none of them is 41,300.
+- Sending is stricter in one place: a number inside a longer one no longer counts as shown.
+- "change 15000 to 16000 and send" is no longer refused because 16000 is not in the draft yet.
+- New optional setting `UNIT`: "41300 kg" is a quantity, never a draft number.
+
+There is nothing to change in your settings.
+
 ## 0.7.0
 
 The package is now the gate the author's own company runs, not a second one beside it. This breaks 0.6 on purpose.
