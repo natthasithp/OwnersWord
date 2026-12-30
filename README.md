@@ -1,14 +1,18 @@
 # OwnersWord
 
-Lets an AI agent send, sign, pay or cancel only when the owner ordered it, in words the owner typed.
+OwnersWord permits an AI agent to send, sign, pay or cancel only on an order typed by the owner.
 
-The agent prepares a draft, the owner sees it and orders once. The weak point is the word "ordered": a model can write "send it" itself, or copy it from
-a mail it just read. OwnersWord decides whether a typed text is an order for this action and this draft, and for Claude Code it reads from the session what
-the owner really typed.
+In a two-step workflow, the agent prepares a draft and the owner authorizes it. The authorization is the weak point: a model can generate the text "send it" itself or copy it from an incoming email. OwnersWord decides
+whether a typed text is an order for the given action and draft. For Claude Code, it extracts from the session transcript the text that the owner typed.
 
-In our own system, every draft that needs the owner's order goes through this package. The order rule runs on the server next to the stored drafts, and the Claude Code hook runs on every
-confirming call. If the package is missing or broken, the call is denied. We also use the two helper hooks described [below](#helper-hooks). The words, in Thai and
-English, the tool names and the number formats are our own settings, and so is the table of drafts.
+## Features
+
+- Allowlist-based evaluation of orders: unknown words, questions, conditions and deferrals are refused
+- Binding of an order to one draft, one type of action and, for payments, one of the amounts stated in the draft
+- Exclusion of pasted text, quotations, tool results and messages from other agents
+- Configurable vocabulary, with no built-in words
+- Helper hooks for conversation compaction and database schema hints
+- Standard library only
 
 ## Install
 
@@ -20,18 +24,18 @@ Python 3.10 or newer, standard library only.
 
 | Module | What it does |
 |---|---|
-| `ownersword.order` | is this typed text the owner's order for this action and this draft? |
-| `ownersword.hooks.owner_typed_confirm` | for a Claude Code hook: what the owner really typed, and which drafts were shown before it |
+| `ownersword.order` | decides whether a typed text is the owner's order for a given action and draft |
+| `ownersword.hooks.owner_typed_confirm` | for a Claude Code hook: extracts the text typed by the owner and the drafts shown before it |
 | `ownersword.hooks.compact_carry` | helper: keeps the owner's words, edited files and commits when Claude Code compacts the conversation |
 | `ownersword.hooks.db_schema_hint` | helper: shows real table and column names after a wrong guess in `psql` |
 
-## How it is used
+## Integration
 
 A tool that sends, pays, signs or cancels runs in two calls. Call 1 stores a draft and returns its number and a preview. Call 2 carries `draft_id` and
-`owner_confirm`, the owner's own words. Storing drafts is yours: use the database you have, run each draft once, and refuse call 2 when
-`ownersword.order.args_hash` of its arguments differs from the stored one.
+`owner_confirm`, the text typed by the owner. Storage of drafts is the responsibility of the application: each draft must be executed at most once, and call 2 must be refused if
+`ownersword.order.args_hash` of its arguments differs from the stored value.
 
-## Example
+## Quick start
 
 Copy [`english_words.py`](https://github.com/natthasithp/OwnersWord/blob/main/examples/english_words.py) to `my_words.py`, then:
 
@@ -52,7 +56,7 @@ ask("did you send it?")                # 'owner_said_wait'
 ask("send it", tool="pay_invoice")     # 'owner_said_wait': "send" is no order to pay
 ```
 
-In a real hook the list of messages comes from `owner_candidates`, see [the hook](#the-claude-code-hook). An empty answer is an order. The others are
+In a hook, the list of messages comes from `owner_candidates`, see [the hook](#the-claude-code-hook). An empty answer is an order. The others are
 `owner_said_wait`, `not_in_owner_message`, `not_whole_order`, `other_draft`, `other_document`, `draft_not_shown`, `not_typed_by_owner`, `no_owner_message` and
 `check_failed`.
 
@@ -69,7 +73,7 @@ In a real hook the list of messages comes from `owner_candidates`, see [the hook
 
 ### The Claude Code hook
 
-`my_store` is your table of drafts:
+`my_store` represents the draft table of the application:
 
 ```python
 import json, re, sys
@@ -110,9 +114,9 @@ They block nothing, and any internal error means no output. Use the `python3` of
 
 `compact_carry` uses no model and writes its notes with mode 600. `db_schema_hint` never pastes anything from the command into SQL.
 
-## Settings
+## Configuration
 
-**Your words.** `ownersword.order.WORDS` lists every name and what it holds. There are no built-in words: a missing setting is an error at the start, not a
+**Vocabulary.** `ownersword.order.WORDS` lists every name and what it holds. There are no built-in words: a missing setting is an error at the start, not a
 silent default. Four settings may be left out:
 
 | Setting | What it holds |
@@ -122,49 +126,54 @@ silent default. Four settings may be left out:
 | `SUM` | the words before an amount, such as "total" |
 | `UNIT` | the words after a quantity, such as "kg": "41300 kg" is no draft number, except in an order to send or when draft 41300 was shown before |
 
-Put every form you really type, and every form that must be refused, in a test of your own.
+Every phrasing in use, and every phrasing that must be refused, should be covered by a test in the application.
 
 **The helpers** read environment variables, `COMPACT_CARRY_*` and `DB_SCHEMA_HINT_*`. They are listed at the top of
 [`compact_carry.py`](https://github.com/natthasithp/OwnersWord/blob/main/src/ownersword/hooks/compact_carry.py) and
 [`db_schema_hint.py`](https://github.com/natthasithp/OwnersWord/blob/main/src/ownersword/hooks/db_schema_hint.py).
 
-## Limits
+## Limitations
 
 - **A hook that crashes does not stop Claude Code.** Let `attest` also mark the draft in your store, and let call 2 refuse a draft without that mark.
 - The hook cannot see whether the owner read the draft. A draft counts as shown when `draft_id: 412` or `#412` stands in the conversation before the message.
 - **A bare number is taken for a draft number only when it has 5 to 7 digits.** "sign 41300" is refused for draft 41200, unless that draft shows 41300. "send 413" is
   accepted for draft 412 if no draft 413 was shown before. "send draft 413" and "send #413" are refused.
 - **A draft that states no amount cannot be compared**, so an order that names one stands.
-- It knows only the words you give it. `english_words.py` is a small made-up set, not a finished one.
+- Only configured words are recognized. `english_words.py` is a small example set and not complete.
 - It does not store drafts, run actions or check what the draft says.
 
-## Upgrading
+## Production use
 
-0.7.0 replaces the gate of 0.6: `ownersword.send_gate`, `ownersword.bridge` and `ownersword.words` are gone, and the hook is a function you call, not a program. If
-you use those, stay on 0.6.1 (`pip install "ownersword==0.6.1"`). The helpers stay.
+On the maintainer's production system, every draft that requires an order of the owner is checked by this package. The order rule runs on the server next to the stored drafts, and the Claude Code hook runs on every confirming call. If the package
+is missing or defective, the call is denied. Both [helper hooks](#helper-hooks) are in use. Vocabulary (Thai and English), tool names, number formats and the draft table are part of the surrounding system.
+
+## Migration from 0.6
+
+0.7.0 replaces the gate of 0.6: `ownersword.send_gate`, `ownersword.bridge` and `ownersword.words` were removed, and the hook is a function and not a program.
+The removed modules remain available in 0.6.1 (`pip install "ownersword==0.6.1"`). The helper hooks are unchanged.
 
 ## Releases
 
-A new version is published as a trial first, with a number that ends in `rc1`. pip gives you a trial only when you ask for it, by that exact number or
-with `--pre`. We run the trial on our own server. If nothing breaks, the same code is published as the real version. If something does, we fix it and
-publish the next trial. We started this on 29 December 2026, and 0.7.1 is the first version that went this way.
+Every version is first published as a release candidate, numbered `rc1` and upwards. pip installs a candidate only if the exact version or `--pre` is
+specified. The candidate is deployed on the maintainer's production system. If no fault occurs, the same code is published as the final version; otherwise a
+corrected candidate follows. This procedure has been in effect since 29 December 2026; 0.7.1 is the first version released under it.
 
-What changed in each version is in the [CHANGELOG](https://github.com/natthasithp/OwnersWord/blob/main/CHANGELOG.md).
+Changes per version are listed in the [CHANGELOG](https://github.com/natthasithp/OwnersWord/blob/main/CHANGELOG.md).
 
 ## The Owners packages
 
 Each one installs and works on its own.
 
-- [OwnersAsk](https://github.com/natthasithp/OwnersAsk): hands a whole task to a cheaper model and returns one small packet
-- [OwnersEdit](https://github.com/natthasithp/OwnersEdit): picks which past edits the next AI draft may see
-- [OwnersFix](https://github.com/natthasithp/OwnersFix): checks a fix an AI made by itself before it goes in
-- [OwnersMask](https://github.com/natthasithp/OwnersMask): turns a database dump into a copy with made-up people in it
-- [OwnersNumbers](https://github.com/natthasithp/OwnersNumbers): checks that every figure in a text stands in its sources
-- [OwnersRead](https://github.com/natthasithp/OwnersRead): turns books and documents into checked, searchable notes
-- [OwnersSecret](https://github.com/natthasithp/OwnersSecret): hides secret values in what an AI coding agent reads back
-- [OwnersTrace](https://github.com/natthasithp/OwnersTrace): counts the library functions your tests really call
-- [OwnersUpdate](https://github.com/natthasithp/OwnersUpdate): updates a Docker Compose service, and rolls it back with its data when the check fails
-- [OwnersWord](https://github.com/natthasithp/OwnersWord): lets an AI agent act only on an order the owner typed
+- [OwnersAsk](https://github.com/natthasithp/OwnersAsk): delegates a task to a lower-cost model and returns one size-capped, draft-only packet
+- [OwnersEdit](https://github.com/natthasithp/OwnersEdit): selects which past edits the next AI draft may use, separated by recipient
+- [OwnersFix](https://github.com/natthasithp/OwnersFix): checks a fix generated by an AI agent for weakened tests and protected paths before it is merged
+- [OwnersMask](https://github.com/natthasithp/OwnersMask): replaces personal data in PostgreSQL and MariaDB dumps with consistent synthetic values
+- [OwnersNumbers](https://github.com/natthasithp/OwnersNumbers): verifies that every figure in a text occurs in its sources
+- [OwnersRead](https://github.com/natthasithp/OwnersRead): converts books and documents into source-checked, searchable notes
+- [OwnersSecret](https://github.com/natthasithp/OwnersSecret): masks secret values in the tool output of an AI coding agent
+- [OwnersTrace](https://github.com/natthasithp/OwnersTrace): counts the library functions that a test run executes
+- [OwnersUpdate](https://github.com/natthasithp/OwnersUpdate): updates a Docker Compose service and restores version and data when a check fails
+- [OwnersWord](https://github.com/natthasithp/OwnersWord): permits agent actions only on an order typed by the owner
 
 MIT licensed.
 
